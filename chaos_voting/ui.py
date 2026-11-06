@@ -1,9 +1,12 @@
 """Initial desktop interface; session and authentication are not connected yet."""
 
+import logging
 import tkinter as tk
 from math import isfinite
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+
+from chaos_voting.ui_logs import LogPanel
 
 
 def validate_settings(game_directory: str, duration: str) -> tuple[Path, float]:
@@ -37,7 +40,15 @@ class DesktopApp:
         root.columnconfigure(0, weight=1)
         root.rowconfigure(0, weight=1)
         content.columnconfigure(0, weight=1)
+        content.rowconfigure(2, weight=1)
+        content.rowconfigure(3, weight=1)
 
+        self._build_settings(content)
+        self._build_twitch(content)
+        self._build_session(content)
+        LogPanel(content).grid(row=3, column=0, sticky="nsew", pady=(12, 0))
+
+    def _build_settings(self, content: ttk.Frame) -> None:
         settings = ttk.LabelFrame(content, text="Configuration", padding=10)
         settings.grid(row=0, column=0, sticky="ew")
         settings.columnconfigure(1, weight=1)
@@ -50,15 +61,16 @@ class DesktopApp:
             row=2, column=1, sticky="w", pady=(10, 0)
         )
 
+    def _build_twitch(self, content: ttk.Frame) -> None:
         twitch = ttk.LabelFrame(content, text="Twitch", padding=10)
         twitch.grid(row=1, column=0, sticky="ew", pady=(12, 0))
         ttk.Label(twitch, text="Authentication is not connected yet.").grid(row=0, column=0, sticky="w")
         ttk.Button(twitch, text="Connect Twitch", state="disabled").grid(row=1, column=0, sticky="w", pady=(8, 0))
 
+    def _build_session(self, content: ttk.Frame) -> None:
         session = ttk.LabelFrame(content, text="Session", padding=10)
         session.grid(row=2, column=0, sticky="nsew", pady=(12, 0))
         session.columnconfigure(0, weight=1)
-        content.rowconfigure(2, weight=1)
         ttk.Label(session, textvariable=self.status, wraplength=460).grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Button(session, text="Start", state="disabled").grid(row=1, column=0, sticky="w", pady=(10, 0))
         ttk.Button(session, text="Stop", state="disabled").grid(row=1, column=1, sticky="w", pady=(10, 0))
@@ -84,6 +96,7 @@ class DesktopApp:
 
 
 def main() -> None:
+    logging.getLogger("chaos_voting").setLevel(logging.INFO)
     root = tk.Tk()
     DesktopApp(root)
     root.mainloop()

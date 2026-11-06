@@ -55,6 +55,7 @@ Tkinter. Select the directory containing the Chaos files (such as `effects`
 and `command`) and check the voting
 duration. Settings are not saved yet. Authentication and session controls are
 disabled until they are connected to the existing integrations.
+The screen includes a read-only view of recent application logs.
 
 The game protocol is documented in
 [Chaos external file provider](https://github.com/thecodingbob/ctr-native/blob/master/docs/features/CHAOS_EXTERNAL_PROVIDER.md).
