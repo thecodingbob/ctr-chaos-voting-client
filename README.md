@@ -44,8 +44,17 @@ deduplicates IDs across two rounds.
 Twitch's notification timestamp is not necessarily the chat publication time.
 Votes processed after the monotonic deadline are ignored, and processing order
 may not match chat publication order. The
-desktop UI and optional OBS overlay are not implemented yet. The client is not
-yet usable end-to-end with Twitch.
+desktop UI is an initial configuration screen; Twitch authentication and
+session controls are not connected yet. The optional OBS overlay is not
+implemented. The client is not yet usable end-to-end with Twitch.
+
+## Desktop interface
+
+Run `python -m chaos_voting.ui` with a Python installation that includes
+Tkinter. Select the directory containing the Chaos files (such as `effects`
+and `command`) and check the voting
+duration. Settings are not saved yet. Authentication and session controls are
+disabled until they are connected to the existing integrations.
 
 The game protocol is documented in
 [Chaos external file provider](https://github.com/thecodingbob/ctr-native/blob/master/docs/features/CHAOS_EXTERNAL_PROVIDER.md).
