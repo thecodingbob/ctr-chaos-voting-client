@@ -2,7 +2,7 @@ import logging
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from chaos_voting.ui_logs import LogHandler, LogPanel
+from chaos_voting.ui.ui_logs import LogHandler, LogPanel
 
 
 def test_log_handler_formats_records():

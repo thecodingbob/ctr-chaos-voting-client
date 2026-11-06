@@ -6,7 +6,7 @@ from math import isfinite
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from chaos_voting.ui_logs import LogPanel
+from chaos_voting.ui.ui_logs import LogPanel
 
 
 def validate_settings(game_directory: str, duration: str) -> tuple[Path, float]:
