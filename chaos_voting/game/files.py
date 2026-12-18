@@ -55,10 +55,10 @@ class GameFiles(GameProvider):
             logger.warning("Unable to read the effects catalog")
             raise GameFileError("Cannot read the effects catalog") from exc
         effects = content.splitlines()
-        for effect in effects:
+        for line, effect in enumerate(effects, 1):
             if not _valid_slug(effect):
                 logger.warning("Effects catalog contains an invalid slug")
-                raise GameFileError(f"The effects catalog contains an invalid slug: {effect}")
+                raise GameFileError(f"Invalid effect slug on line {line} of the effects catalog")
         logger.debug("Read %d effects from the catalog", len(effects))
         return tuple(effects)
 

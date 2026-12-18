@@ -5,7 +5,7 @@ from collections.abc import Callable
 from math import isfinite
 from threading import Event, Lock
 
-from chaos_voting.session import Session, SessionState
+from chaos_voting.session import Session, SessionSnapshot, SessionState
 from chaos_voting.twitch.eventsub import EventSubError, TwitchEventSub
 
 logger = logging.getLogger(__name__)
@@ -26,12 +26,14 @@ class SessionRunner:
     def __init__(
         self, session: Session, client_id: str, access_token: str, user_id: str, *,
         receiver_factory: Callable = TwitchEventSub,
+        on_update: Callable[[SessionSnapshot], None] | None = None,
         tick_interval: float = _TICK_INTERVAL,
         reconnect_interval: float = _RECONNECT_INTERVAL,
     ) -> None:
         if not all(isfinite(value) and value > 0 for value in (tick_interval, reconnect_interval)):
             raise ValueError("Intervals must be positive finite numbers")
         self._session = session
+        self._on_update = on_update
         self._receiver = receiver_factory(
             client_id, access_token, user_id,
             on_connection=session.connection_changed, on_message=session.vote_event,
@@ -46,43 +48,54 @@ class SessionRunner:
             raise RuntimeError("Session runner is already running")
         try:
             if stop.is_set():
+                self._publish()
                 return
             connected = False
             try:
                 self._session.start()
+                self._publish()
                 while not stop.is_set():
                     if not connected:
                         try:
                             self._connect()
                         except EventSubError:
                             logger.warning("EventSub connection failed; waiting to retry")
+                            self._publish()
                             stop.wait(self._reconnect_interval)
                             continue
                         connected = True
                     if stop.is_set():
                         break
                     try:
-                        self._tick()
+                        self._tick(stop)
                     except EventSubError:
                         connected = False
                         if self._session.snapshot().state is SessionState.ERROR:
                             logger.error("Session failed; stopping runner")
                             break
                         logger.warning("EventSub interrupted; waiting to reconnect")
+                        self._publish()
                         stop.wait(self._reconnect_interval)
                         continue
                     if self._session.snapshot().state is SessionState.ERROR:
                         logger.error("Session failed; stopping runner")
                         break
-                    stop.wait(self._tick_interval)
+                    if not stop.is_set():
+                        self._publish()
+                        stop.wait(self._tick_interval)
             finally:
                 try:
                     if self._session.snapshot().state is not SessionState.ERROR:
                         self._session.stop()
+                    self._publish()
                 finally:
                     self._disconnect()
         finally:
             self._running.release()
+
+    def _publish(self) -> None:
+        if self._on_update is not None:
+            self._on_update(self._session.snapshot())
 
     def _connect(self) -> None:
         try:
@@ -97,10 +110,13 @@ class SessionRunner:
         finally:
             self._session.connection_changed(False)
 
-    def _tick(self) -> None:
+    def _tick(self, stop: Event | None = None) -> None:
         try:
             for count in range(_MAX_MESSAGES_PER_TICK + 1):
-                if not self._receiver.receive():
+                received = self._receiver.receive()
+                if stop is not None and stop.is_set():
+                    return
+                if not received:
                     self._session.tick()
                     return
                 if count == _MAX_MESSAGES_PER_TICK:
