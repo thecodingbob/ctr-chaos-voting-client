@@ -26,6 +26,7 @@ installations may use different compatible versions.
 
 The voting and session modules live in `chaos_voting/`; game and Twitch
 integrations live in `chaos_voting/game/` and `chaos_voting/twitch/`.
+The OBS server and browser page live together in `chaos_voting/overlay/`.
 Tests mirror this layout under `tests/`.
 
 The project currently contains a platform-independent voting round, a game
@@ -43,8 +44,9 @@ The session filters EventSub notification timestamps before round opening and
 deduplicates IDs across two rounds.
 Twitch's notification timestamp is not necessarily the chat publication time.
 Votes processed after the monotonic deadline are ignored, and processing order
-may not match chat publication order. The optional OBS overlay is not yet
-implemented. Live validation with Twitch and the game is still pending.
+may not match chat publication order. The optional OBS browser source reads
+the same snapshots as the desktop. Live validation with Twitch, the game
+and OBS is still pending.
 
 ## Desktop interface
 
@@ -66,6 +68,25 @@ An existing `command` blocks new rounds, including after a restart. Stopping
 leaves submitted commands in place for possible later consumption. When the
 file disappears, the game has consumed the command. Activation is unconfirmed.
 The presence of `effects` alone does not establish that the game is running.
+
+## Optional OBS overlay
+
+1. Enable **OBS overlay** in the desktop app and click **Copy URL**.
+   You can do this before authorization or during a session.
+2. On the same PC, add a [Browser source](https://obsproject.com/kb/browser-source)
+   in OBS. Leave **Local file** off and paste `http://127.0.0.1:8765/` into **URL**.
+3. Start with a width of 600 and height of 480 pixels. Position the transparent
+   source in your scene. Increase its height for long effect names.
+
+The panel shows the valid chat numbers, vote counts and shares, remaining
+seconds, last winner and session messages. Stopping a session leaves its status
+visible. Uncheck **OBS overlay** to stop the server and hide the panel.
+If OBS loaded the source before the server started, refresh the source.
+
+The overlay is off by default. It binds only to IPv4 loopback and serves a
+read-only page and voting data accessible to local programs. It has no login,
+control endpoints or external assets. If port 8765 is busy, the overlay stays
+off and voting continues independently.
 
 The game protocol is documented in
 [Chaos external file provider](https://github.com/thecodingbob/ctr-native/blob/master/docs/features/CHAOS_EXTERNAL_PROVIDER.md).

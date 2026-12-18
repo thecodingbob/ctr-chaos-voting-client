@@ -7,7 +7,8 @@ from pathlib import Path
 from time import monotonic
 from tkinter import filedialog, messagebox, ttk
 
-from chaos_voting.session import SessionSnapshot
+from chaos_voting.overlay import Overlay
+from chaos_voting.session import SessionSnapshot, SessionState
 from chaos_voting.ui.auth import AuthPanel
 from chaos_voting.ui.ui_logs import LogPanel
 from chaos_voting.ui.worker import SessionWorker
@@ -59,6 +60,9 @@ class DesktopApp:
         self.duration = tk.StringVar(root, value="20")
         self.status = tk.StringVar(root, value="Session stopped")
         self.details = tk.StringVar(root)
+        self.overlay = Overlay()
+        self.overlay_enabled = tk.BooleanVar(root)
+        self.overlay_url = tk.StringVar(root)
         self._worker: SessionWorker | None = None
         self._closing = False
 
@@ -89,6 +93,37 @@ class DesktopApp:
         ttk.Button(settings, text="Check configuration", command=self._check_settings).grid(
             row=2, column=1, sticky="w", pady=(10, 0)
         )
+        overlay = ttk.Frame(settings)
+        overlay.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        overlay.columnconfigure(1, weight=1)
+        ttk.Checkbutton(overlay, text="OBS overlay", variable=self.overlay_enabled,
+                        command=self._toggle_overlay).grid(row=0, column=0)
+        ttk.Entry(overlay, textvariable=self.overlay_url, state="readonly").grid(
+            row=0, column=1, sticky="ew", padx=8
+        )
+        self.copy_button = ttk.Button(overlay, text="Copy URL", command=self._copy_url,
+                                      state="disabled")
+        self.copy_button.grid(row=0, column=2)
+
+    def _toggle_overlay(self) -> None:
+        if self.overlay_enabled.get():
+            try:
+                self.overlay_url.set(self.overlay.start())
+            except (OSError, RuntimeError):
+                logging.getLogger(__name__).error("Could not start the OBS overlay")
+                self.overlay_enabled.set(False)
+                messagebox.showerror("OBS overlay", "Could not start the local overlay. "
+                                     "Check for another running client and retry.", parent=self.root)
+                return
+            self.copy_button.configure(state="normal")
+        else:
+            self.overlay.close()
+            self.overlay_url.set("")
+            self.copy_button.configure(state="disabled")
+
+    def _copy_url(self) -> None:
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.overlay_url.get())
 
     def _build_twitch(self, content: ttk.Frame) -> None:
         self.auth = AuthPanel(content)
@@ -134,12 +169,14 @@ class DesktopApp:
         self.stop_button.configure(state="normal")
         self.status.set("Starting session…")
         self.details.set("")
+        self.overlay.update(*self._worker.read())
 
     def _stop(self) -> None:
         if self._worker:
             self._worker.stop.set()
             self.stop_button.configure(state="disabled")
             self.status.set("Stopping… Any submitted command may still be consumed later.")
+            self.overlay.update(SessionSnapshot(SessionState.STOPPED, "Stopping session…", None), None)
 
     def _close(self) -> None:
         self._closing = True
@@ -154,12 +191,14 @@ class DesktopApp:
             if not running or not self._worker.stop.is_set():
                 self.status.set(snapshot.message)
                 self.details.set(round_details(snapshot, winner, monotonic()))
+                self.overlay.update(snapshot, winner)
             if not running:
                 self._worker = None
                 self.stop_button.configure(state="disabled")
                 self._lock_settings(False)
         if self._worker is None:
             if self._closing:
+                self.overlay.close()
                 self.root.destroy()
                 return
             self.start_button.configure(state="normal" if self.auth.credentials else "disabled")
