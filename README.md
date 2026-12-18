@@ -76,7 +76,8 @@ leaves any pending command in place. Simulation never posts to Twitch.
    is independent of the voting duration. Use only one client per Chaos folder.
 2. Run `.\.venv\Scripts\python.exe -m chaos_voting.ui` with Tkinter available.
    Select the folder containing `effects` and set the voting duration in seconds.
-3. Enter a registered public Twitch application's Client ID, click **Connect
+3. Enter the Client ID of your own public Twitch application or one supplied
+   by the project maintainer. The field masks the ID on screen. Click **Connect
    Twitch** and follow the device authorization instructions. Check the displayed
    account before starting. Settings and credentials are kept only in memory.
 4. Click **Start** to post voting options in that account's channel. Viewers

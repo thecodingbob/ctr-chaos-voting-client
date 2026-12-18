@@ -53,7 +53,7 @@ class AuthPanel(ttk.LabelFrame):
         self._stop = Event()
         self._worker: Thread | None = None
         ttk.Label(self, text="Client ID").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self.client_entry = ttk.Entry(self, textvariable=self.client_id)
+        self.client_entry = ttk.Entry(self, textvariable=self.client_id, show="•")
         self.client_entry.grid(row=0, column=1, sticky="ew")
         self.connect_button = ttk.Button(self, text="Connect Twitch", command=self._connect)
         self.connect_button.grid(row=1, column=0, sticky="w", pady=(8, 0))
