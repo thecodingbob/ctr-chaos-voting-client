@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from chaos_voting.platform import ReceiverError
 from chaos_voting.runner import SessionRunner
 from chaos_voting.twitch.eventsub import EventSubError
 
@@ -46,15 +47,9 @@ class Receiver:
 
 def setup():
     session = Session()
-    receivers = []
-
-    def factory(*args, **kwargs):
-        receiver = Receiver(*args, **kwargs)
-        receivers.append(receiver)
-        return receiver
-
-    runner = SessionRunner(session, "client", "token", "user", receiver_factory=factory)
-    return runner, session, receivers[0]
+    receiver = Receiver("client", "token", "user", on_connection=session.connection_changed,
+                        on_message=session.vote_event)
+    return SessionRunner(session, receiver), session, receiver
 
 
 def test_drains_before_tick():
@@ -82,7 +77,7 @@ def test_drain_limit_disconnects_without_tick(monkeypatch):
     coordinator._connect()
     receiver.messages.append(("voter", "1", "id", datetime.now(UTC)))
     receiver.messages.append(("voter", "2", "id2", datetime.now(UTC)))
-    with pytest.raises(EventSubError, match="drain limit"):
+    with pytest.raises(ReceiverError, match="drain limit"):
         coordinator._tick()
     assert receiver.closed
     assert session.events[-1] == ("connection", False)

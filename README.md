@@ -48,7 +48,25 @@ may not match chat publication order. The optional OBS browser source reads
 the same snapshots as the desktop. Live validation with Twitch, the game
 and OBS is still pending.
 
-## Desktop interface
+## Try a simulation without Twitch
+
+1. Run `.\.venv\Scripts\python.exe -m chaos_voting.ui` and select **Simulation**.
+2. Set the voting duration and choose 0–1000 viewers (default 50). Each viewer
+   votes once at random. Use 0 for an empty round or select **Tie between 1 and 2**
+   with a positive even count. Allow at least a second for a visible vote.
+3. Click **Start preview**. Sample effects and commands stay in memory. Results
+   remain visible for three seconds before the next vote. The optional OBS
+   overlay works as usual. No Twitch account or game folder is required.
+4. During a vote, **Simulate disconnect** cancels the round. After five seconds
+   the simulated chat reconnects and a fresh round can start.
+
+To try the simulation with CTR, stop the preview, enable **Use real CTR files
+and send winning commands**, select the Chaos folder and click **Start**.
+This reads the real catalog and writes real commands, including for rounds
+without votes. Use an External save and only one client per folder. Stopping
+leaves any pending command in place. Simulation never posts to Twitch.
+
+## Twitch session
 
 1. Load an Adventure Chaos save with the **External** trigger. The game interval
    is independent of the voting duration. Use only one client per Chaos folder.

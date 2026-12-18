@@ -17,6 +17,8 @@ from urllib.request import Request, urlopen
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
+from chaos_voting.platform import ReceiverError
+
 logger = logging.getLogger(__name__)
 _socket_logger = logging.getLogger("chaos_voting.twitch.eventsub.websocket")
 _socket_logger.addHandler(logging.NullHandler())
@@ -28,7 +30,7 @@ _WELCOME_TIMEOUT = 10
 _SUBSCRIPTION_TYPE = "channel.chat.message"
 
 
-class EventSubError(Exception):
+class EventSubError(ReceiverError):
     """EventSub is unavailable or message collection is no longer reliable."""
 
 

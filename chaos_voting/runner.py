@@ -5,8 +5,8 @@ from collections.abc import Callable
 from math import isfinite
 from threading import Event, Lock
 
+from chaos_voting.platform import ReceiverError, VoteReceiver
 from chaos_voting.session import Session, SessionSnapshot, SessionState
-from chaos_voting.twitch.eventsub import EventSubError, TwitchEventSub
 
 logger = logging.getLogger(__name__)
 _TICK_INTERVAL = 0.1
@@ -20,12 +20,11 @@ class SessionRunner:
     Session and receiver calls must not be made from other threads while running.
     Network operations can delay shutdown until their own timeout. Create a new,
     unset event for each run. Notification timestamps are not publication times,
-    and draining available messages cannot guarantee timely delivery by Twitch.
+    and draining available messages cannot guarantee timely delivery by the platform.
     """
 
     def __init__(
-        self, session: Session, client_id: str, access_token: str, user_id: str, *,
-        receiver_factory: Callable = TwitchEventSub,
+        self, session: Session, receiver: VoteReceiver, *,
         on_update: Callable[[SessionSnapshot], None] | None = None,
         tick_interval: float = _TICK_INTERVAL,
         reconnect_interval: float = _RECONNECT_INTERVAL,
@@ -34,10 +33,7 @@ class SessionRunner:
             raise ValueError("Intervals must be positive finite numbers")
         self._session = session
         self._on_update = on_update
-        self._receiver = receiver_factory(
-            client_id, access_token, user_id,
-            on_connection=session.connection_changed, on_message=session.vote_event,
-        )
+        self._receiver = receiver
         self._tick_interval = tick_interval
         self._reconnect_interval = reconnect_interval
         self._running = Lock()
@@ -58,8 +54,8 @@ class SessionRunner:
                     if not connected:
                         try:
                             self._connect()
-                        except EventSubError:
-                            logger.warning("EventSub connection failed; waiting to retry")
+                        except ReceiverError:
+                            logger.warning("Vote receiver connection failed; waiting to retry")
                             self._publish()
                             stop.wait(self._reconnect_interval)
                             continue
@@ -68,12 +64,12 @@ class SessionRunner:
                         break
                     try:
                         self._tick(stop)
-                    except EventSubError:
+                    except ReceiverError:
                         connected = False
                         if self._session.snapshot().state is SessionState.ERROR:
                             logger.error("Session failed; stopping runner")
                             break
-                        logger.warning("EventSub interrupted; waiting to reconnect")
+                        logger.warning("Vote receiver interrupted; waiting to reconnect")
                         self._publish()
                         stop.wait(self._reconnect_interval)
                         continue
@@ -100,7 +96,7 @@ class SessionRunner:
     def _connect(self) -> None:
         try:
             self._receiver.open()
-        except EventSubError:
+        except ReceiverError:
             self._session.connection_changed(False)
             raise
 
@@ -121,9 +117,9 @@ class SessionRunner:
                     return
                 if count == _MAX_MESSAGES_PER_TICK:
                     break
-            logger.warning("EventSub message drain limit reached; interrupting collection")
+            logger.warning("Vote receiver message drain limit reached; interrupting collection")
             self._disconnect()
-            raise EventSubError("EventSub message drain limit reached")
-        except EventSubError:
+            raise ReceiverError("Vote receiver message drain limit reached")
+        except ReceiverError:
             self._session.connection_changed(False)
             raise

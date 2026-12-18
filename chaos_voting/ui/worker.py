@@ -1,14 +1,18 @@
 """Run one session off the Tk thread and share immutable display data."""
 
 import logging
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from threading import Event, Lock, Thread
 
 from chaos_voting.game.files import GameFiles
 from chaos_voting.runner import SessionRunner
 from chaos_voting.session import Session, SessionSnapshot, SessionState
+from chaos_voting.simulation import PreviewGame, SimulatedChat, SimulatedReceiver, Simulation
 from chaos_voting.twitch.auth import TwitchCredentials
 from chaos_voting.twitch.chat import TwitchPlatform
+from chaos_voting.twitch.eventsub import TwitchEventSub
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +20,8 @@ logger = logging.getLogger(__name__)
 class SessionWorker:
     def __init__(self) -> None:
         self.stop = Event()
+        self.disconnect = Event()
+        self._preview = False
         self._thread: Thread | None = None
         self._lock = Lock()
         self._snapshot = SessionSnapshot(SessionState.WAITING_CONNECTION, "Starting session…", None)
@@ -23,9 +29,33 @@ class SessionWorker:
 
     def start(self, directory: Path, duration: float, client_id: str,
               credentials: TwitchCredentials) -> None:
+        def twitch() -> SessionRunner:
+            account = client_id, credentials.access_token, credentials.user_id
+            session = Session(GameFiles(directory), TwitchPlatform(*account), duration)
+            receiver = TwitchEventSub(*account, on_connection=session.connection_changed,
+                                      on_message=session.vote_event)
+            return SessionRunner(session, receiver, on_update=self._publish)
+
+        self._start(twitch)
+
+    def start_simulation(self, settings: Simulation, duration: float,
+                         directory: Path | None = None) -> None:
+        def simulate() -> SessionRunner:
+            self._preview = directory is None
+            game = PreviewGame() if directory is None else GameFiles(directory)
+            source = "sample effects" if self._preview else "real game files"
+            logger.info("Starting simulation with %s", source)
+            session = Session(game, SimulatedChat(), duration)
+            receiver = SimulatedReceiver(session, settings, duration, self.disconnect)
+            return SessionRunner(session, receiver, on_update=self._publish,
+                                 tick_interval=settings.tick_interval(duration))
+
+        self._start(simulate)
+
+    def _start(self, factory: Callable[[], SessionRunner]) -> None:
         if self._thread is not None:
             raise RuntimeError("Session worker already started")
-        self._thread = Thread(target=self._run, args=(directory, duration, client_id, credentials))
+        self._thread = Thread(target=self._run, args=(factory,))
         self._thread.start()
 
     def is_alive(self) -> bool:
@@ -36,18 +66,19 @@ class SessionWorker:
             return self._snapshot, self._winner
 
     def _publish(self, snapshot: SessionSnapshot) -> None:
+        if self._preview:
+            if snapshot.state is SessionState.WAITING_COMMAND:
+                snapshot = replace(snapshot, message="Preview result. Next vote starts shortly.")
+            elif snapshot.state is SessionState.STOPPED:
+                snapshot = replace(snapshot, message="Preview stopped")
         with self._lock:
             self._snapshot = snapshot
             if snapshot.round and snapshot.round.winner:
                 self._winner = snapshot.round.winner
 
-    def _run(self, directory: Path, duration: float, client_id: str,
-             credentials: TwitchCredentials) -> None:
+    def _run(self, factory: Callable[[], SessionRunner]) -> None:
         try:
-            account = client_id, credentials.access_token, credentials.user_id
-            session = Session(GameFiles(directory), TwitchPlatform(*account), duration)
-            runner = SessionRunner(session, *account, on_update=self._publish)
-            runner.run(self.stop)
+            factory().run(self.stop)
         except Exception:  # noqa: BLE001 - never expose external exceptions in Tk or logs
             logger.error("Unexpected session failure")
             self._publish(SessionSnapshot(

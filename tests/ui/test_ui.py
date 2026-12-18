@@ -8,12 +8,13 @@ import pytest
 from chaos_voting.ui.ui import DesktopApp, validate_settings
 
 
-@pytest.mark.parametrize("expire", [True, False])
-def test_session_controls_wait_for_worker_before_closing(tmp_path, monkeypatch, expire):
+@pytest.fixture
+def desktop(tmp_path, monkeypatch):
     app = DesktopApp.__new__(DesktopApp)
     app.root = Mock()
     app.overlay = Mock()
     app.auth = Mock()
+    app.platforms, app.simulation, app.disconnect_button = Mock(), Mock(), Mock()
     app.game_directory = Mock()
     app.game_directory.get.return_value = str(tmp_path)
     app.duration = Mock()
@@ -26,6 +27,12 @@ def test_session_controls_wait_for_worker_before_closing(tmp_path, monkeypatch, 
     worker.read.return_value = (SimpleNamespace(message="Stopped", round=None), None)
     worker.is_alive.return_value = True
     monkeypatch.setattr("chaos_voting.ui.ui.SessionWorker", lambda: worker)
+    return app, worker
+
+
+@pytest.mark.parametrize("expire", [True, False])
+def test_session_controls_wait_for_worker_before_closing(desktop, expire):
+    app, worker = desktop
     app._start()
     app._start()
     worker.start.assert_called_once()
@@ -43,6 +50,26 @@ def test_session_controls_wait_for_worker_before_closing(tmp_path, monkeypatch, 
     app.root.destroy.assert_called_once()
     app.overlay.close.assert_called_once()
     assert app._worker is None
+
+
+@pytest.mark.parametrize("use_files", [False, True])
+def test_simulation_file_access_is_opt_in(desktop, tmp_path, use_files):
+    app, worker = desktop
+    app.auth.credentials = None
+    app.platforms.select.return_value = str(app.simulation)
+    app.simulation.use_files.get.return_value = use_files
+    worker.read.return_value = (Mock(message="Open", round=None), None)
+    app._start()
+    worker.start.assert_not_called()
+    worker.start_simulation.assert_called_once_with(
+        app.simulation.settings.return_value, 20, tmp_path if use_files else None
+    )
+    app._poll_session()
+    assert not worker.stop.is_set()
+    app._disconnect()
+    worker.disconnect.set.assert_called_once()
+    app._stop()
+    assert worker.stop.is_set()
 
 
 def test_package_entry_point(monkeypatch):
@@ -81,7 +108,8 @@ def test_browse_cancel_and_selection(monkeypatch):
 
 
 def test_check_settings_reports_partial_validation(tmp_path, monkeypatch):
-    app = SimpleNamespace(root=object(), game_directory=Mock(), duration=Mock())
+    app = SimpleNamespace(root=object(), game_directory=Mock(), duration=Mock(),
+                          preview=False, simulating=False)
     app.game_directory.get.return_value = str(tmp_path)
     app.duration.get.return_value = "20"
     info, error = Mock(), Mock()
