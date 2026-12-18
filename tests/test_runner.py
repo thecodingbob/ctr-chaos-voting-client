@@ -131,3 +131,12 @@ def test_start_failure_runs_cleanup():
     with pytest.raises(RuntimeError, match="startup failed"):
         runner_for(session, Receiver(calls)).run(stop)
     assert calls == ["start", "stop", "disconnect"]
+
+def test_stop_during_receive_prevents_tick_and_publishes_final_state():
+    calls, stop, states = [], Event(), []
+    session = Session(calls)
+    receiver = Receiver(calls)
+    receiver.receive = stop.set
+    runner_for(session, receiver, on_update=lambda snapshot: states.append(snapshot.state)).run(stop)
+    assert calls == ["start", "connect", "stop", "disconnect"]
+    assert states == [SessionState.WAITING_CONNECTION, SessionState.STOPPED]

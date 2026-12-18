@@ -1,13 +1,36 @@
-"""Initial desktop interface; session and authentication are not connected yet."""
+"""Desktop configuration and session controls."""
 
 import logging
 import tkinter as tk
-from math import isfinite
+from math import ceil, isfinite
 from pathlib import Path
+from time import monotonic
 from tkinter import filedialog, messagebox, ttk
 
+from chaos_voting.session import SessionSnapshot
 from chaos_voting.ui.auth import AuthPanel
 from chaos_voting.ui.ui_logs import LogPanel
+from chaos_voting.ui.worker import SessionWorker
+from chaos_voting.voting import RoundState
+
+_SESSION_POLL_MS = 100
+
+
+def round_details(snapshot: SessionSnapshot, winner: str | None, now: float) -> str:
+    current = snapshot.round
+    lines = []
+    if current:
+        if current.state is RoundState.OPEN and current.deadline is not None:
+            remaining = max(0, ceil(current.deadline - now))
+            lines.append(f"{remaining} s remaining" if remaining else "Closing voting…")
+        if current.cancellation_reason:
+            lines.append(f"Cancelled — {current.cancellation_reason}")
+        for number, (option, count) in enumerate(zip(current.options, current.counts), 1):
+            unit = "vote" if count == 1 else "votes"
+            lines.append(f"{number}. {option}  —  {count} {unit}")
+    if winner:
+        lines.append(f"Last voting winner — {winner}")
+    return "\n".join(lines)
 
 
 def validate_settings(game_directory: str, duration: str) -> tuple[Path, float]:
@@ -34,23 +57,28 @@ class DesktopApp:
 
         self.game_directory = tk.StringVar(root)
         self.duration = tk.StringVar(root, value="20")
-        self.status = tk.StringVar(root, value="Not connected. Session controls are not available yet.")
+        self.status = tk.StringVar(root, value="Session stopped")
+        self.details = tk.StringVar(root)
+        self._worker: SessionWorker | None = None
+        self._closing = False
 
         content = ttk.Frame(root, padding=16)
         content.grid(sticky="nsew")
         root.columnconfigure(0, weight=1)
         root.rowconfigure(0, weight=1)
         content.columnconfigure(0, weight=1)
-        content.rowconfigure(2, weight=1)
         content.rowconfigure(3, weight=1)
 
         self._build_settings(content)
         self._build_twitch(content)
         self._build_session(content)
         LogPanel(content).grid(row=3, column=0, sticky="nsew", pady=(12, 0))
+        root.protocol("WM_DELETE_WINDOW", self._close)
+        self._poll_session()
 
     def _build_settings(self, content: ttk.Frame) -> None:
         settings = ttk.LabelFrame(content, text="Configuration", padding=10)
+        self.settings = settings
         settings.grid(row=0, column=0, sticky="ew")
         settings.columnconfigure(1, weight=1)
         ttk.Label(settings, text="Chaos files folder").grid(row=0, column=0, sticky="w", padx=(0, 8))
@@ -71,11 +99,71 @@ class DesktopApp:
         session.grid(row=2, column=0, sticky="nsew", pady=(12, 0))
         session.columnconfigure(0, weight=1)
         ttk.Label(session, textvariable=self.status, wraplength=460).grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Button(session, text="Start", state="disabled").grid(row=1, column=0, sticky="w", pady=(10, 0))
-        ttk.Button(session, text="Stop", state="disabled").grid(row=1, column=1, sticky="w", pady=(10, 0))
-        ttk.Label(session, text="Voting options and results will appear here.").grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=(10, 0)
+        session.rowconfigure(2, minsize=96)
+        controls = ttk.Frame(session)
+        controls.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self.start_button = ttk.Button(controls, text="Start", command=self._start)
+        self.start_button.grid(row=0, column=0)
+        self.stop_button = ttk.Button(controls, text="Stop", command=self._stop, state="disabled")
+        self.stop_button.grid(row=0, column=1, padx=8)
+        ttk.Label(session, textvariable=self.details, wraplength=540).grid(
+            row=2, column=0, sticky="ew", pady=(8, 0)
         )
+
+    def _lock_settings(self, locked: bool) -> None:
+        state = "disabled" if locked else "normal"
+        for widget in self.settings.winfo_children():
+            if isinstance(widget, (ttk.Entry, ttk.Button)):
+                widget.configure(state=state)
+        self.auth.client_entry.configure(state=state)
+        self.auth.connect_button.configure(state=state)
+
+    def _start(self) -> None:
+        credentials = self.auth.credentials
+        if self._worker or self._closing or credentials is None:
+            return
+        try:
+            directory, duration = validate_settings(self.game_directory.get(), self.duration.get())
+        except ValueError as exc:
+            messagebox.showerror("Invalid configuration", str(exc), parent=self.root)
+            return
+        self._worker = SessionWorker()
+        self._worker.start(directory, duration, self.auth.client_id.get().strip(), credentials)
+        self._lock_settings(True)
+        self.start_button.configure(state="disabled")
+        self.stop_button.configure(state="normal")
+        self.status.set("Starting session…")
+        self.details.set("")
+
+    def _stop(self) -> None:
+        if self._worker:
+            self._worker.stop.set()
+            self.stop_button.configure(state="disabled")
+            self.status.set("Stopping… Any submitted command may still be consumed later.")
+
+    def _close(self) -> None:
+        self._closing = True
+        self._stop()
+
+    def _poll_session(self) -> None:
+        if self._worker:
+            if self.auth.credentials is None and not self._worker.stop.is_set():
+                self._stop()
+            running = self._worker.is_alive()
+            snapshot, winner = self._worker.read()
+            if not running or not self._worker.stop.is_set():
+                self.status.set(snapshot.message)
+                self.details.set(round_details(snapshot, winner, monotonic()))
+            if not running:
+                self._worker = None
+                self.stop_button.configure(state="disabled")
+                self._lock_settings(False)
+        if self._worker is None:
+            if self._closing:
+                self.root.destroy()
+                return
+            self.start_button.configure(state="normal" if self.auth.credentials else "disabled")
+        self.root.after(_SESSION_POLL_MS, self._poll_session)
 
     def _browse(self) -> None:
         directory = filedialog.askdirectory(parent=self.root, title="Select the Chaos files folder")

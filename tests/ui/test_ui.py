@@ -1,10 +1,46 @@
 import runpy
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from chaos_voting.ui.ui import DesktopApp, validate_settings
+
+
+@pytest.mark.parametrize("expire", [True, False])
+def test_session_controls_wait_for_worker_before_closing(tmp_path, monkeypatch, expire):
+    app = DesktopApp.__new__(DesktopApp)
+    app.root = Mock()
+    app.auth = Mock()
+    app.game_directory = Mock()
+    app.game_directory.get.return_value = str(tmp_path)
+    app.duration = Mock()
+    app.duration.get.return_value = "20"
+    app.start_button, app.stop_button = Mock(), Mock()
+    app.status, app.details = Mock(), Mock()
+    app._closing, app._worker = False, None
+    app._lock_settings = Mock()
+    worker = Mock(stop=Event())
+    worker.read.return_value = (SimpleNamespace(message="Stopped", round=None), None)
+    worker.is_alive.return_value = True
+    monkeypatch.setattr("chaos_voting.ui.ui.SessionWorker", lambda: worker)
+    app._start()
+    app._start()
+    worker.start.assert_called_once()
+    app._lock_settings.assert_called_once_with(True)
+    if expire:
+        app.auth.credentials = None
+        app._poll_session()
+        assert worker.stop.is_set()
+    app._close()
+    app._poll_session()
+    assert worker.stop.is_set()
+    app.root.destroy.assert_not_called()
+    worker.is_alive.return_value = False
+    app._poll_session()
+    app.root.destroy.assert_called_once()
+    assert app._worker is None
 
 
 def test_package_entry_point(monkeypatch):

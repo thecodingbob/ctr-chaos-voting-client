@@ -1,9 +1,8 @@
 """Explicitly driven Twitch EventSub chat receiver.
 
 All methods and callbacks must run on the same thread as the voting session.
-This receiver does not establish trustworthy voting-window boundaries: do not
-connect it to a live voting session until event timing and scheduling are
-integrated. A delayed caller may conservatively trigger a keepalive failure.
+The session enforces voting-window boundaries using notification timestamps
+and a monotonic deadline. A delayed caller can trigger a keepalive failure.
 """
 
 import json

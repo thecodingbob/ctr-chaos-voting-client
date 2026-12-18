@@ -27,6 +27,13 @@ def test_invalid_catalog(game: GameFiles, tmp_path: Path, content: bytes) -> Non
         game.read_effects()
 
 
+def test_invalid_line_is_identified_without_echoing_content(game, tmp_path):
+    (tmp_path / "chaos" / "effects").write_text("one\n" + "x" * 10000)
+    with pytest.raises(GameFileError, match="line 2") as exc:
+        game.read_effects()
+    assert "xxx" not in str(exc.value)
+
+
 def test_missing_catalog(game: GameFiles) -> None:
     with pytest.raises(GameFileError):
         game.read_effects()
