@@ -108,6 +108,52 @@ def test_disconnect_callback_failure_is_reported_and_socket_closed():
     assert socket.closed
 
 
+@pytest.mark.parametrize("frame", [message("session_keepalive"), notification()])
+def test_queued_frame_at_keepalive_boundary_resets_deadline(frame):
+    now = [0.0]
+    receiver, socket, events, _ = setup(clock=lambda: now[0])
+    receiver.open()
+    for delay in (10, 10.1, 10.05):
+        now[0] += delay
+        socket.messages.append(frame)
+        assert receiver.receive()
+        assert not receiver.receive()
+    assert False not in events
+    assert not socket.closed
+
+
+def test_receive_crossing_deadline_waits_for_delayed_keepalive():
+    now = [0.0]
+    receiver, socket, events, _ = setup(clock=lambda: now[0])
+    receiver.open()
+    now[0] = 9.5
+    waits = []
+
+    def delayed_frame(*, timeout):
+        waits.append(timeout)
+        if len(waits) == 1:
+            now[0] += timeout
+            raise TimeoutError
+        now[0] += 0.3
+        return message("session_keepalive")
+
+    socket.recv = delayed_frame
+    assert receiver.receive(timeout=1)
+    assert waits == [0.5, 2.0]
+    assert events == [True]
+
+
+def test_keepalive_grace_is_bounded_even_with_queued_frames():
+    now = [0.0]
+    receiver, socket, events, _ = setup(notification(), clock=lambda: now[0])
+    receiver.open()
+    now[0] = 12.1
+    with pytest.raises(EventSubError, match="keepalive timed out"):
+        receiver.receive()
+    assert events == [True, False]
+    assert socket.closed
+
+
 def test_keepalive_timeout_disconnects():
     now = [0]
     receiver, _, events, _ = setup(message("session_keepalive"), clock=lambda: now[0])

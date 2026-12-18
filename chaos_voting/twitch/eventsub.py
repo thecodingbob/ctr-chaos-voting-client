@@ -27,6 +27,7 @@ _socket_logger.setLevel(logging.CRITICAL + 1)
 _URL = "wss://eventsub.wss.twitch.tv/ws"
 _SUBSCRIPTIONS_URL = "https://api.twitch.tv/helix/eventsub/subscriptions"
 _WELCOME_TIMEOUT = 10
+_KEEPALIVE_GRACE_SECONDS = 2.0
 _SUBSCRIPTION_TYPE = "channel.chat.message"
 
 
@@ -88,7 +89,7 @@ class TwitchEventSub:
                 self._on_connection(True)
             except Exception:  # noqa: BLE001 - callbacks are an external boundary
                 raise EventSubError("EventSub connection callback failed") from None
-            logger.info("Twitch EventSub chat subscription connected")
+            logger.info("Twitch EventSub chat subscription connected (keepalive %ds)", keepalive)
         except (EventSubError, OSError, WebSocketException, ValueError):
             self.close()
             logger.warning("Could not establish Twitch EventSub chat subscription")
@@ -98,29 +99,49 @@ class TwitchEventSub:
         """Process one message; return False when no message is available.
 
         Call repeatedly until False before advancing the session. A connection
-        error closes the socket and notifies the caller before raising.
+        error closes the socket and notifies the caller before raising. At the
+        keepalive boundary, even a nonblocking poll may wait for the grace period
+        so the session cannot finalize a vote while connectivity is uncertain.
         """
         if not self._connected or self._socket is None:
             raise EventSubError("EventSub is not connected")
         if timeout < 0:
             raise ValueError("Timeout must be non-negative")
-        remaining = self._deadline - self._clock()
-        if remaining <= 0:
-            self._disconnect("Twitch EventSub keepalive timed out")
         try:
-            raw = self._socket.recv(timeout=min(timeout, remaining))
-        except TimeoutError:
-            if self._clock() >= self._deadline:
-                self._disconnect("Twitch EventSub keepalive timed out")
-            return False
+            raw = self._read_frame(timeout)
         except (OSError, WebSocketException):
             self._disconnect("Twitch EventSub connection lost")
+        if raw is None:
+            return False
         try:
             message = self._decode(raw)
             self._handle(message)
         except EventSubError:
             self._disconnect("Twitch EventSub message collection interrupted")
         return True
+
+    def _read_frame(self, timeout: float) -> str | bytes | None:
+        remaining = self._deadline - self._clock()
+        if remaining > 0:
+            try:
+                return self._socket.recv(timeout=min(timeout, remaining))
+            except TimeoutError:
+                remaining = self._deadline - self._clock()
+                if remaining > 0:
+                    return None
+
+        # Twitch may send the keepalive at the boundary. Drain a queued frame
+        # or allow a little delivery jitter, without extending the voting window.
+        grace = _KEEPALIVE_GRACE_SECONDS + remaining
+        if grace > 0:
+            try:
+                return self._socket.recv(timeout=grace)
+            except TimeoutError:
+                pass
+        self._disconnect(
+            f"Twitch EventSub keepalive timed out ({self._keepalive}s interval "
+            f"+ {_KEEPALIVE_GRACE_SECONDS:g}s grace)"
+        )
 
     def close(self) -> None:
         socket, self._socket = self._socket, None

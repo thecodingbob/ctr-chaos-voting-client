@@ -39,6 +39,10 @@ refresh and periodic validation are not yet implemented. An explicitly driven
 EventSub receiver can subscribe and forward chat events. A blocking runner
 connects it to the session, drains notifications before ticks, and retries
 connections until asked to stop.
+At Twitch's keepalive deadline the receiver checks for queued messages and
+allows up to two extra seconds for delivery. During that check the runner
+holds off on closing the round. The voting deadline stays unchanged. Continued
+silence cancels an open round and triggers reconnection.
 The desktop app runs the session on a worker thread and reads immutable snapshots.
 The session filters EventSub notification timestamps before round opening and
 deduplicates IDs across two rounds.
