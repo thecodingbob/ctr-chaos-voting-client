@@ -94,7 +94,9 @@ The presence of `effects` alone does not establish that the game is running.
 2. On the same PC, add a [Browser source](https://obsproject.com/kb/browser-source)
    in OBS. Leave **Local file** off and paste `http://127.0.0.1:8765/` into **URL**.
 3. Start with a width of 600 and height of 480 pixels. Position the transparent
-   source in your scene. Increase its height for long effect names.
+   source in your scene. The panel fills the source width and adjusts text
+   and spacing to fit the available height. A taller source keeps long effect
+   names more readable.
 
 The panel shows the valid chat numbers, vote counts and shares, remaining
 seconds, last winner and session messages. Stopping a session leaves its status

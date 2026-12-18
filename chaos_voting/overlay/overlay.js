@@ -25,7 +25,7 @@ function lettering(element, text, size, palette = fire, font = large) {
     // Scale each source pixel to the 4:7 aspect ratio used on a CRT.
     const aspect = canvas.width * 4 / (canvas.height * 7);
     canvas.style.aspectRatio = String(aspect);
-    canvas.style.width = size * aspect + "vw";
+    canvas.style.width = size * aspect + "rem";
     canvas.setAttribute("aria-label", text);
     const ctx = canvas.getContext("2d");
     const [top, bottom] = palette;
@@ -53,6 +53,23 @@ function lettering(element, text, size, palette = fire, font = large) {
 const panel = document.querySelector("main");
 const list = document.querySelector("ol");
 const footer = document.querySelector("footer");
+
+function fitPanel() {
+    if (panel.hidden) return;
+    // Keep the frame full width. Only the lettering and spacing scale with the height.
+    const root = document.documentElement;
+    let unit = innerWidth / 100;
+    root.style.fontSize = unit + "px";
+    // A name constrained by its column may need another pass as the columns widen.
+    for (let pass = 0; pass < 5; pass++) {
+        const height = panel.getBoundingClientRect().height;
+        if (height <= innerHeight) break;
+        unit *= (innerHeight - 1) / height;
+        root.style.fontSize = unit + "px";
+    }
+}
+
+window.addEventListener("resize", fitPanel);
 
 const clock = document.querySelector("#clock");
 const headerSize = 8.5;
@@ -142,8 +159,7 @@ function show(state) {
     footer.hidden = !state.winner;
     if (state.winner) effectName(footer.querySelector("span"), state.winner);
     panel.hidden = false;
-    const height = panel.offsetHeight + innerWidth * .05;
-    panel.style.transform = "scale(" + Math.min(1, innerHeight / height) + ")";
+    fitPanel();
 }
 
 function connect() {
