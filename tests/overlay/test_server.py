@@ -1,13 +1,13 @@
 import json
-from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPConnection
-from threading import Event
+from http.client import HTTPConnection, RemoteDisconnected
+from time import monotonic
 from urllib.parse import urlsplit
 
 import pytest
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.sync.client import connect
 
 from chaos_voting.overlay import Overlay, public_state
-from chaos_voting.overlay.server import _Handler
 from chaos_voting.session import SessionSnapshot, SessionState
 from chaos_voting.voting import RoundSnapshot, RoundState
 
@@ -40,7 +40,11 @@ def test_local_source_is_read_only_and_restarts(source):
     assert b'/overlay.css' in page and b'/overlay.js' in page
     assert "unsafe-inline" not in headers["Content-Security-Policy"]
     assert request(url, "/server.py")[0] == 404
-    assert request(url, "/state", "POST")[0] == 501
+    with pytest.raises((RemoteDisconnected, ConnectionResetError)):
+        request(url, "/state", "POST")
+    assert request(url, "/state")[0] == 403
+    assert headers["Cache-Control"] == "no-store"
+    assert "Access-Control-Allow-Origin" not in headers
     assert request(url, "/state", headers={"Host": "example.org"})[0] == 403
     assert request(url, "/../README.md")[0] == 404
     assert request(url, "/start")[0] == 404
@@ -63,41 +67,83 @@ def test_overlay_assets(source):
         assert marker in body
 
 
-def test_inflight_request_cannot_read_after_shutdown(source, monkeypatch):
+def stream(url):
+    return connect(f"ws://{urlsplit(url).netloc}/state", origin=url.rstrip("/"),
+                   proxy=None, open_timeout=3, close_timeout=1)
+
+
+@pytest.mark.parametrize("origin", [None, "https://example.org", "null"])
+def test_foreign_origins_are_rejected(source, origin):
+    _, url = source
+    with pytest.raises(InvalidStatus) as exc:
+        connect(f"ws://{urlsplit(url).netloc}/state", origin=origin, proxy=None)
+    assert exc.value.response.status_code == 403
+
+
+def test_read_only_stream_and_restart(source):
     overlay, url = source
-    ready, resume = Event(), Event()
-    get = _Handler.do_GET
+    with stream(url) as old:
+        assert json.loads(old.recv(3))["status"] == "STOPPED"
+        overlay.close()
+        overlay.update(SessionSnapshot(SessionState.STOPPED, "New session", None), None)
+        assert overlay.start(urlsplit(url).port) == url
+        with pytest.raises(ConnectionClosed):
+            old.recv(3)
+    with stream(url) as new:
+        assert json.loads(new.recv(3))["message"] == "New session"
+        new.send("start")
+        with pytest.raises(ConnectionClosed):
+            new.recv(3)
+        assert new.close_code == 1008
 
-    def delayed_get(handler):
-        ready.set()
-        resume.wait(5)
-        get(handler)
 
-    monkeypatch.setattr(_Handler, "do_GET", delayed_get)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(request, url, "/state")
-        try:
-            assert ready.wait(5)
-            overlay.close()
-            overlay.update(SessionSnapshot(SessionState.STOPPED, "New session", None), None)
-            overlay.start(0)
-        finally:
-            resume.set()
-        status, _, body = pending.result()
-        assert status == 503
-        assert b"New session" not in body
+def test_closed_server_loop_cannot_break_desktop_updates(source):
+    overlay, url = source
+    server = overlay._server
+    server.loop.call_soon_threadsafe(server.stop.set)
+    overlay._thread.join(3)
+    assert not overlay._thread.is_alive()
+    overlay.update(SessionSnapshot(SessionState.STOPPED, "Recovered", None), None)
+    overlay.close()
+    overlay.start(urlsplit(url).port)
+    with stream(url) as client:
+        assert json.loads(client.recv(3))["message"] == "Recovered"
+
+
+def test_busy_port_does_not_prevent_later_start(source):
+    _, url = source
+    other = Overlay()
+    try:
+        with pytest.raises(RuntimeError):
+            other.start(urlsplit(url).port)
+        with stream(other.start(0)) as client:
+            assert json.loads(client.recv(3))["status"] == "STOPPED"
+    finally:
+        other.close()
+
+
+def test_countdown_without_votes(source):
+    overlay, url = source
+    with stream(url) as client:
+        client.recv(3)
+        current = RoundSnapshot(RoundState.OPEN, ("a", "b"), (0, 0), monotonic() + 0.5, None, None)
+        overlay.update(SessionSnapshot(SessionState.VOTING, "Open", current), None)
+        assert json.loads(client.recv(3))["seconds"] == 1
+        assert json.loads(client.recv(3))["seconds"] == 0
 
 
 def test_overlay_exposes_only_display_fields(source):
     overlay, url = source
-    assert json.loads(request(url, "/state")[2])["status"] == "STOPPED"
     current = RoundSnapshot(RoundState.CLOSED, ("one", "two"), (1, 4), 123, "two", None)
     snapshot = SessionSnapshot(SessionState.WAITING_COMMAND, "Waiting for consumption", current)
-    overlay.update(snapshot, "two")
-    status, headers, body = request(url, "/state")
-    assert status == 200 and headers.get_content_type() == "application/json"
-    assert headers["Cache-Control"] == "no-store"
-    assert "Access-Control-Allow-Origin" not in headers
+    with stream(url) as first, stream(url) as second:
+        assert first.recv(3) == second.recv(3)
+        overlay.update(snapshot, "two")
+        body = first.recv(3)
+        assert body == second.recv(3)
+        overlay.update(snapshot, "two")
+        overlay.update(SessionSnapshot(SessionState.STOPPED, "Stopped", None), "two")
+        assert json.loads(first.recv(3))["status"] == "STOPPED"
     assert json.loads(body) == {
         "status": "WAITING_COMMAND", "message": snapshot.message, "winner": "two",
         "seconds": None, "options": [

@@ -81,7 +81,11 @@ The presence of `effects` alone does not establish that the game is running.
 The panel shows the valid chat numbers, vote counts and shares, remaining
 seconds, last winner and session messages. Stopping a session leaves its status
 visible. Uncheck **OBS overlay** to stop the server and hide the panel.
-If OBS loaded the source before the server started, refresh the source.
+The page connects to a read-only WebSocket on the same port. Each connection
+receives the current state, then updates when the display changes, including
+each countdown second. The page reconnects automatically after interruptions.
+If OBS never loaded the page or still has the old polling version, refresh
+the browser source once with the overlay enabled.
 
 The overlay is off by default. It binds only to IPv4 loopback and serves a
 read-only page and voting data accessible to local programs. It has no login,

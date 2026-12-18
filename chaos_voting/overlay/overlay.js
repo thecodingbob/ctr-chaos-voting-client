@@ -146,18 +146,19 @@ function show(state) {
     panel.style.transform = "scale(" + Math.min(1, innerHeight / height) + ")";
 }
 
-async function refresh() {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 1500);
-    try {
-        const response = await fetch("/state", {cache: "no-store", signal: controller.signal});
-        if (!response.ok) throw new Error();
-        show(await response.json());
-    } catch {
+function connect() {
+    const socket = new WebSocket("ws://" + location.host + "/state");
+    socket.onmessage = event => {
+        try {
+            show(JSON.parse(event.data));
+        } catch {
+            panel.hidden = true;
+            socket.close();
+        }
+    };
+    socket.onclose = () => {
         panel.hidden = true;
-    } finally {
-        clearTimeout(timeout);
-        setTimeout(refresh, panel.hidden ? 1000 : 250);
-    }
+        setTimeout(connect, 1000);
+    };
 }
-refresh();
+connect();
