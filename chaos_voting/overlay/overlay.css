@@ -1,0 +1,39 @@
+* { box-sizing: border-box }
+body { margin: 0; overflow: hidden; background: transparent }
+main {
+    margin: 1vw; width: 95vw; transform-origin: top left;
+    background: rgb(0 0 0 / 59%) padding-box;
+    border: 1vw solid rgb(153 255 238 / 92%);
+    box-shadow: 3vw 3vw rgb(0 0 0 / 46%);
+    padding: 2.4vw 1.6vw;
+}
+header, footer, li { display: flex; align-items: center; gap: 1.5vw }
+header { justify-content: space-around }
+canvas { display: block; image-rendering: pixelated; max-width: 100%; height: auto }
+h1, p, ol { margin: 0; padding: 0 }
+header > * { min-width: 0 }
+.hud { width: max-content; max-width: 100% }
+p { margin: 2vw auto 0; text-align: center }
+p canvas { margin: auto }
+p span { display: block; margin-top: .6vw }
+ol { margin-top: 1vw }
+ol:empty { display: none }
+li { position: relative; padding: 1.4vw 1.6vw; min-height: 10vw; margin-top: 1vw }
+li.leading { background: rgb(235 175 66 / 78%) }
+b { width: 6vw; flex: none }
+.name { flex: 1; min-width: 0 }
+li .name { text-align: left }
+strong { width: 12vw; flex: none }
+strong canvas { margin-left: auto }
+i { position: absolute; inset: auto 15.1vw 0 9.1vw; height: .55vw; background: #0007 }
+i::before {
+    content: ""; display: block; height: 100%; background: #a4ffea;
+    transform: scaleX(var(--share)); transform-origin: left;
+}
+footer { margin-top: 2vw; padding-top: 1.5vw; border-top: .35vw solid #a4ffea80 }
+footer .name { max-width: 62vw }
+.fallback {
+    font: bold 3.4vw/1.2 Arial, sans-serif; color: white;
+    overflow-wrap: anywhere; text-shadow: .3vw .3vw black;
+}
+[hidden] { display: none !important }

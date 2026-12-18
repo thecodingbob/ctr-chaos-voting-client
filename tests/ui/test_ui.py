@@ -12,6 +12,7 @@ from chaos_voting.ui.ui import DesktopApp, validate_settings
 def test_session_controls_wait_for_worker_before_closing(tmp_path, monkeypatch, expire):
     app = DesktopApp.__new__(DesktopApp)
     app.root = Mock()
+    app.overlay = Mock()
     app.auth = Mock()
     app.game_directory = Mock()
     app.game_directory.get.return_value = str(tmp_path)
@@ -40,6 +41,7 @@ def test_session_controls_wait_for_worker_before_closing(tmp_path, monkeypatch, 
     worker.is_alive.return_value = False
     app._poll_session()
     app.root.destroy.assert_called_once()
+    app.overlay.close.assert_called_once()
     assert app._worker is None
 
 
@@ -89,4 +91,26 @@ def test_check_settings_reports_partial_validation(tmp_path, monkeypatch):
     assert "catalog was not checked" in info.call_args.args[1]
     app.duration.get.return_value = "invalid"
     DesktopApp._check_settings(app)
+    error.assert_called_once()
+
+
+def test_overlay_toggle_is_independent_of_session(monkeypatch):
+    app = DesktopApp.__new__(DesktopApp)
+    app.root = Mock()
+    app.overlay = Mock()
+    app.overlay_enabled, app.overlay_url, app.copy_button = Mock(), Mock(), Mock()
+    app.overlay_enabled.get.return_value = True
+    app.overlay.start.return_value = "http://127.0.0.1:8765/"
+    app._toggle_overlay()
+    app.overlay_url.set.assert_called_once_with(app.overlay.start.return_value)
+    app.overlay_enabled.get.return_value = False
+    app._toggle_overlay()
+    app.overlay.close.assert_called_once()
+    app.overlay_url.set.assert_called_with("")
+    error = Mock()
+    monkeypatch.setattr("chaos_voting.ui.ui.messagebox.showerror", error)
+    app.overlay_enabled.get.return_value = True
+    app.overlay.start.side_effect = OSError("address in use")
+    app._toggle_overlay()
+    app.overlay_enabled.set.assert_called_once_with(False)
     error.assert_called_once()
