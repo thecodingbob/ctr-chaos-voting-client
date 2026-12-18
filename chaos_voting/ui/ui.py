@@ -6,6 +6,7 @@ from math import isfinite
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from chaos_voting.ui.auth import AuthPanel
 from chaos_voting.ui.ui_logs import LogPanel
 
 
@@ -62,10 +63,8 @@ class DesktopApp:
         )
 
     def _build_twitch(self, content: ttk.Frame) -> None:
-        twitch = ttk.LabelFrame(content, text="Twitch", padding=10)
-        twitch.grid(row=1, column=0, sticky="ew", pady=(12, 0))
-        ttk.Label(twitch, text="Authentication is not connected yet.").grid(row=0, column=0, sticky="w")
-        ttk.Button(twitch, text="Connect Twitch", state="disabled").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self.auth = AuthPanel(content)
+        self.auth.grid(row=1, column=0, sticky="ew", pady=(12, 0))
 
     def _build_session(self, content: ttk.Frame) -> None:
         session = ttk.LabelFrame(content, text="Session", padding=10)
