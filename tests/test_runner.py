@@ -60,8 +60,7 @@ class Receiver:
 
 
 def runner_for(session, receiver, **kwargs):
-    return SessionRunner(session, "client", "token", "user",
-                         receiver_factory=lambda *args, **kw: receiver, **kwargs)
+    return SessionRunner(session, receiver, **kwargs)
 
 
 def test_retries_connection_and_collection_interruptions():

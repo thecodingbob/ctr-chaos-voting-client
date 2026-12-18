@@ -46,8 +46,8 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
 
     monkeypatch.setattr("chaos_voting.ui.worker.TwitchPlatform", Mock(return_value=chat))
     monkeypatch.setattr("chaos_voting.ui.worker.Session", partial(Session, clock=clock))
-    monkeypatch.setattr("chaos_voting.ui.worker.SessionRunner",
-                        partial(SessionRunner, receiver_factory=Receiver, tick_interval=0.001))
+    monkeypatch.setattr("chaos_voting.ui.worker.TwitchEventSub", Receiver)
+    monkeypatch.setattr("chaos_voting.ui.worker.SessionRunner", partial(SessionRunner, tick_interval=0.001))
     worker.start(tmp_path, 20, "client", CREDENTIALS)
     try:
         assert voted.wait(5)
@@ -81,3 +81,34 @@ def test_worker_redacts_unexpected_errors(tmp_path, monkeypatch, caplog):
     snapshot, _ = worker.read()
     assert snapshot.state is SessionState.ERROR
     assert "secret" not in snapshot.message + caplog.text
+
+
+def test_preview_worker_requires_neither_twitch_nor_files(monkeypatch):
+    from chaos_voting.simulation import Simulation
+
+    worker = SessionWorker()
+    adapters = Mock(side_effect=AssertionError("External adapter used during preview"))
+    for name in ("GameFiles", "TwitchPlatform", "TwitchEventSub"):
+        monkeypatch.setattr("chaos_voting.ui.worker." + name, adapters)
+    publish = worker._publish
+    results = []
+
+    def observe(snapshot):
+        publish(snapshot)
+        if snapshot.state is SessionState.WAITING_COMMAND:
+            results.append(worker.read())
+            worker.stop.set()
+
+    monkeypatch.setattr(worker, "_publish", observe)
+    worker.start_simulation(Simulation(0), 0.1)
+    try:
+        worker._thread.join(3)
+    finally:
+        worker.stop.set()
+    adapters.assert_not_called()
+    assert not worker.is_alive()
+    assert len(results) == 1
+    snapshot, winner = results[0]
+    assert winner in snapshot.round.options
+    assert "Preview" in snapshot.message
+    assert worker.read()[0].message == "Preview stopped"
