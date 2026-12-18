@@ -2,6 +2,8 @@
 
 from typing import Protocol
 
+from chaos_voting.voting import RoundResult
+
 
 class PlatformError(Exception):
     """An announcement failed or its delivery could not be determined."""
@@ -27,4 +29,4 @@ class VotingPlatform(Protocol):
     """Announce rounds and results, raising PlatformError on failure."""
 
     def announce_options(self, options: tuple[str, ...]) -> None: ...
-    def announce_result(self, winner: str) -> None: ...
+    def announce_result(self, result: RoundResult) -> None: ...

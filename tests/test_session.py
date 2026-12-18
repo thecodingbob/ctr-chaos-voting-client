@@ -39,8 +39,8 @@ class Platform:
     def announce_options(self, options):
         self.options.append(options)
 
-    def announce_result(self, winner):
-        self.results.append(winner)
+    def announce_result(self, result):
+        self.results.append(result.winner)
         if self.fail_result:
             raise PlatformError("ambiguous failure")
 
@@ -67,6 +67,7 @@ def setup_session():
 
 def test_complete_cycle_waits_for_consumption():
     session, game, platform, now = setup_session()
+    game.effects = ["moon-gravity", "giant-karts", "random-weapons"]
     session.tick()
     assert session.vote("user", "1")
     now[0] = 10

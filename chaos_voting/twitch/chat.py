@@ -12,9 +12,14 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from chaos_voting.platform import PlatformError, VotingPlatform
+from chaos_voting.voting import RoundResult
 
 logger = logging.getLogger(__name__)
 _CHAT_URL = "https://api.twitch.tv/helix/chat/messages"
+
+
+def _effect_name(slug: str) -> str:
+    return " ".join(slug.replace("-", " ").split()) or slug
 
 
 class TwitchPlatform(VotingPlatform):
@@ -37,12 +42,22 @@ class TwitchPlatform(VotingPlatform):
     def announce_options(self, options: tuple[str, ...]) -> None:
         if not 2 <= len(options) <= 3:
             raise ValueError("A round must have two or three options")
-        choices = " | ".join(f"{number}: {option}" for number, option in enumerate(options, 1))
-        self._send(f"Vote with a number: {choices}")
+        choices = " | ".join(
+            f"{number}: {_effect_name(option)}" for number, option in enumerate(options, 1)
+        )
+        self._send(choices)
         logger.info("Twitch voting options sent")
 
-    def announce_result(self, winner: str) -> None:
-        self._send(f"Voting closed. Winner: {winner}")
+    def announce_result(self, result: RoundResult) -> None:
+        unit = "vote" if result.total_votes == 1 else "votes"
+        message = (
+            f"Voting closed. Winner: {_effect_name(result.winner)} "
+            f"({result.winner_votes}/{result.total_votes} {unit})."
+        )
+        if result.random_selection:
+            reason = "after a tie" if result.total_votes else "because nobody voted"
+            message += f" Chosen at random {reason}."
+        self._send(message)
         logger.info("Twitch voting result sent")
 
     def _send(self, message: str) -> None:

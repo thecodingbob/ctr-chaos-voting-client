@@ -9,6 +9,7 @@ from time import monotonic
 
 from chaos_voting.platform import ReceiverError
 from chaos_voting.session import Session, SessionState
+from chaos_voting.voting import RoundResult
 
 logger = logging.getLogger(__name__)
 MAX_VIEWERS = 1000
@@ -61,7 +62,7 @@ class SimulatedChat:
     def announce_options(self, options: tuple[str, ...]) -> None:
         logger.info("Simulated chat opened a vote with %d options", len(options))
 
-    def announce_result(self, winner: str) -> None:
+    def announce_result(self, result: RoundResult) -> None:
         logger.info("Simulated chat announced the result")
 
 

@@ -8,6 +8,7 @@ from chaos_voting.session import Session, SessionState
 from chaos_voting.twitch.auth import TwitchCredentials
 from chaos_voting.ui.ui import round_details
 from chaos_voting.ui.worker import SessionWorker
+from chaos_voting.voting import RoundResult
 
 CREDENTIALS = TwitchCredentials("id", "login", 60, "access", "refresh")
 
@@ -63,7 +64,7 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
         snapshot, winner = worker.read()
         assert snapshot.state is SessionState.WAITING_COMMAND
         assert winner == choice
-        chat.announce_result.assert_called_once_with(choice)
+        chat.announce_result.assert_called_once_with(RoundResult(choice, 1, 1, False))
     finally:
         worker.stop.set()
         advance.set()

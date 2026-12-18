@@ -189,16 +189,15 @@ class Session:
 
     def _close_round(self) -> None:
         assert self._round is not None
-        winner = self._round.close()
-        assert winner is not None
+        result = self._round.close()
         try:
-            self._platform.announce_result(winner)
+            self._platform.announce_result(result)
         except PlatformError:
             self._fail("Could not announce the result; session stopped")
             return
         logger.info("Voting result announced")
         try:
-            self._game.submit(winner)
+            self._game.submit(result.winner)
         except GameFileError as exc:
             self._fail(f"Could not submit the result: {exc}")
             return

@@ -82,7 +82,10 @@ leaves any pending command in place. Simulation never posts to Twitch.
    account before starting. Settings and credentials are kept only in memory.
 4. Click **Start** to post voting options in that account's channel. Viewers
    send a single number from the announced choices. Their last valid vote
-   counts. The window shows live counts, remaining time, the last winner,
+   counts. Chat displays effect names with spaces instead of hyphens. The
+   closing message shows the winner's votes out of all valid votes and explains
+   any random selection due to a tie or no votes.
+   The window shows live counts, remaining time, the last winner,
    waiting states, errors and recent logs.
 5. Click **Stop** before changing settings. Stop and window close wait for
    in-flight operations to finish. Reauthorize after token expiry.

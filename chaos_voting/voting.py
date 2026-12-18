@@ -20,6 +20,14 @@ class RoundState(Enum):
 
 
 @dataclass(frozen=True)
+class RoundResult:
+    winner: str
+    winner_votes: int
+    total_votes: int
+    random_selection: bool
+
+
+@dataclass(frozen=True)
 class RoundSnapshot:
     state: RoundState
     options: tuple[str, ...]
@@ -52,7 +60,7 @@ class VotingRound:
         self._deadline: float | None = None
         self._votes: dict[str, int] = {}
         self._state = RoundState.PREPARED
-        self._winner: str | None = None
+        self._result: RoundResult | None = None
         self._cancellation_reason: str | None = None
         logger.info("Voting round prepared with %d options", len(self._options))
 
@@ -79,11 +87,11 @@ class VotingRound:
         self._votes[user_id] = index
         return True
 
-    def close(self) -> str | None:
-        """Close an expired round and return its winner, consistently on retries."""
+    def close(self) -> RoundResult:
+        """Close an expired round and return the same result on retries."""
         if self._state is RoundState.CLOSED:
-            assert self._winner is not None
-            return self._winner
+            assert self._result is not None
+            return self._result
         if self._state is not RoundState.OPEN:
             raise RuntimeError("Only an open round can be closed")
         assert self._deadline is not None
@@ -94,10 +102,15 @@ class VotingRound:
         candidates = [
             option for index, option in enumerate(self._options) if counts[index] == highest
         ]
-        self._winner = self._random.choice(candidates)
+        self._result = RoundResult(
+            winner=self._random.choice(candidates),
+            winner_votes=highest,
+            total_votes=len(self._votes),
+            random_selection=len(candidates) > 1,
+        )
         self._state = RoundState.CLOSED
         logger.info("Voting round closed with %d votes", len(self._votes))
-        return self._winner
+        return self._result
 
     def cancel(self, reason: str) -> None:
         """Cancel a prepared or open round, including after the deadline."""
@@ -116,6 +129,6 @@ class VotingRound:
             options=self._options,
             counts=tuple(counts[index] for index in range(len(self._options))),
             deadline=self._deadline,
-            winner=self._winner,
+            winner=self._result.winner if self._result else None,
             cancellation_reason=self._cancellation_reason,
         )
