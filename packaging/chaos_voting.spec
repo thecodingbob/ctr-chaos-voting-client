@@ -1,5 +1,4 @@
 import argparse
-import runpy
 from pathlib import Path
 
 from PyInstaller.archive.readers import CArchiveReader
@@ -7,12 +6,14 @@ from PyInstaller.utils.win32 import versioninfo as win
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--onedir", action="store_true")
-onedir = parser.parse_args().onedir
+parser.add_argument("--version", required=True)
+args = parser.parse_args()
+onedir = args.onedir
 
 root = Path(SPECPATH).parent
 name = "CTREChaosVoting"
 icon = root / "chaos_voting/ui/chaos.ico"
-version = runpy.run_path(str(root / "chaos_voting/__init__.py"))["__version__"]
+version = args.version
 file_version = (*map(int, version.split(".")), 0)
 properties = {
     "FileDescription": "Chaos voting client for Crash Team Racing Expanded",
