@@ -19,6 +19,9 @@ from chaos_voting.voting import RoundSnapshot, VotingRound
 
 logger = logging.getLogger(__name__)
 _MAX_ROUND_MESSAGE_IDS = 10_000
+_COMMAND_POLL_SECONDS = 0.25
+_CATALOG_RETRY_SECONDS = 1.0
+_WAITING_COMMAND = "Waiting for the game to consume the command"
 
 
 class SessionState(Enum):
@@ -61,6 +64,7 @@ class Session:
         self._round: VotingRound | None = None
         self._snapshot = SessionSnapshot(self._state, self._message, None)
         self._connected = False
+        self._next_game_check: float | None = None
         self._round_opened_at: datetime | None = None
         self._current_message_ids: set[str] = set()
         self._previous_message_ids: set[str] = set()
@@ -168,29 +172,36 @@ class Session:
                 self._advance_waiting()
 
     def _advance_waiting(self) -> None:
+        # A new session or reconnection always checks the game immediately.
+        if (self._state is not SessionState.WAITING_CONNECTION
+                and self._next_game_check is not None
+                and self._clock.monotonic() < self._next_game_check):
+            return
         try:
             if self._game.command_pending():
                 if self._state is not SessionState.WAITING_COMMAND:
                     logger.info("Waiting for the game to consume the pending command")
                 self._state = SessionState.WAITING_COMMAND
-                self._message = "Waiting for the game to consume the command"
+                self._message = _WAITING_COMMAND
+                self._next_game_check = self._clock.monotonic() + _COMMAND_POLL_SECONDS
                 return
             catalog = self._game.read_effects()
         except GameFileError as exc:
-            if self._state is not SessionState.WAITING_CATALOG:
-                logger.warning("Game files unavailable; waiting before retrying")
-            self._state = SessionState.WAITING_CATALOG
-            self._message = str(exc)
+            self._wait_for_catalog(str(exc), logging.WARNING)
             return
         if len(set(catalog)) < 2:
-            if (self._state is not SessionState.WAITING_CATALOG
-                    or self._message != "At least two distinct effects are required"):
-                logger.info("Waiting for at least two distinct effects")
-            self._state = SessionState.WAITING_CATALOG
-            self._message = "At least two distinct effects are required"
+            self._wait_for_catalog("At least two distinct effects are required", logging.INFO)
             return
+        self._next_game_check = None
         if not self._stop_requested():
             self._start_round(catalog)
+
+    def _wait_for_catalog(self, reason: str, level: int) -> None:
+        if self._state is not SessionState.WAITING_CATALOG or self._message != reason:
+            logger.log(level, "%s. Waiting to retry.", reason)
+        self._state = SessionState.WAITING_CATALOG
+        self._message = reason
+        self._next_game_check = self._clock.monotonic() + _CATALOG_RETRY_SECONDS
 
     def _start_round(self, catalog: Sequence[str]) -> None:
         self._round = VotingRound(catalog, self._duration, clock=self._clock.monotonic,
@@ -214,7 +225,6 @@ class Session:
         self._previous_message_ids, self._current_message_ids = self._current_message_ids, set()
         self._state = SessionState.VOTING
         self._message = "Voting is open"
-        logger.info("Voting options announced; session voting is open")
 
     def _close_round(self) -> None:
         assert self._round is not None
@@ -224,7 +234,6 @@ class Session:
         except PlatformError as error:
             self._announcement_failed("the result", error)
             return
-        logger.info("Voting result announced")
         if self._stop_requested():
             self.stop(result_announced=True)
             return
@@ -234,8 +243,7 @@ class Session:
             self._fail(f"Could not submit the result: {exc}")
             return
         self._state = SessionState.WAITING_COMMAND
-        self._message = "Waiting for the game to consume the command"
-        logger.info("Command submitted; waiting for the game to consume it")
+        self._message = _WAITING_COMMAND
 
     def _announcement_failed(self, announcement: str, error: PlatformError) -> None:
         message = f"Could not announce {announcement}. Session stopped."

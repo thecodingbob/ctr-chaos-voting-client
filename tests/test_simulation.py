@@ -95,11 +95,12 @@ def test_simulated_tie_uses_game_files_and_respects_pending_command(tmp_path):
     assert session.snapshot().state is SessionState.WAITING_COMMAND
     assert command.read_text() == "pending"
     command.unlink()
+    clock.now = 0.25
     session.tick()
     clock.now = 9.5
     receiver.receive()
     assert session.snapshot().round.counts == (5, 5)
-    clock.now = 10
+    clock.now = 10.25
     session.tick()
     winner = session.snapshot().round.winner
     assert winner in ("one", "two")

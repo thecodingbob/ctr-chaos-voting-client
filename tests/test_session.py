@@ -1,10 +1,12 @@
+import logging
 import random
 from datetime import UTC, datetime, timedelta, timezone
+from unittest.mock import Mock
 
 import pytest
 
 from chaos_voting.clock import Clock
-from chaos_voting.game.files import GameFileError
+from chaos_voting.game.files import GameFileError, GameFiles
 from chaos_voting.platform import PlatformError, PlatformIssue
 from chaos_voting.session import Session, SessionState
 from chaos_voting.voting import RoundState
@@ -78,8 +80,82 @@ def test_complete_cycle_waits_for_consumption():
     assert session.snapshot().state is SessionState.WAITING_COMMAND
     assert len(platform.options) == 1
     game.pending = False
+    now[0] += 0.25
     session.tick()
     assert len(platform.options) == 2
+
+
+def test_unavailable_catalog_retries_once_per_second_and_logs_changes(tmp_path, caplog):
+    now = [0.0]
+    game = Mock(wraps=GameFiles(tmp_path))
+    session = Session(game, Platform(), 10, clock=FakeClock(now))
+    session.connection_changed(True)
+    session.start()
+    caplog.set_level(logging.INFO, logger="chaos_voting")
+    caplog.clear()
+    for tick in range(600):
+        now[0] = tick / 10
+        session.tick()
+    assert game.command_pending.call_count == game.read_effects.call_count == 60
+    assert len(caplog.records) == 1
+    assert "Cannot read the effects catalog" in caplog.text
+
+    effects = tmp_path / "effects"
+    effects.write_text("invalid slug")
+    for second in (60, 61):
+        now[0] = second
+        session.tick()
+    assert caplog.text.count("Invalid effect slug") == 1
+    effects.write_text("one")
+    for second in (62, 63):
+        now[0] = second
+        session.tick()
+    assert caplog.text.count("At least two distinct effects") == 1
+    effects.write_text("one\ntwo")
+    now[0] = 64
+    session.tick()
+    assert session.state is SessionState.VOTING
+    now[0] = 74
+    session.tick()
+    session.tick()
+    assert caplog.text.count("Command submitted") == 1
+    assert session.state is SessionState.WAITING_COMMAND
+
+
+def test_pending_command_polls_independently_of_runner_ticks(caplog):
+    session, game, platform, now = setup_session()
+    game.pending = True
+    game.command_pending = Mock(wraps=game.command_pending)
+    game.read_effects = Mock(wraps=game.read_effects)
+    with caplog.at_level(logging.INFO, logger="chaos_voting.session"):
+        for tick in range(200):
+            now[0] = tick / 200
+            session.tick()
+    assert game.command_pending.call_count == 4
+    game.read_effects.assert_not_called()
+    assert caplog.text.count("consume the pending command") == 1
+    game.pending = False
+    now[0] = 1
+    session.tick()
+    game.read_effects.assert_called_once()
+    assert len(platform.options) == 1
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_game_check_is_immediate_after_restart_or_reconnection(restart):
+    session, game, platform, _ = setup_session()
+    game.error = True
+    session.tick()
+    assert session.state is SessionState.WAITING_CATALOG
+    if restart:
+        session.stop()
+        session.start()
+    else:
+        session.connection_changed(False)
+        session.connection_changed(True)
+    game.error = False
+    session.tick()
+    assert len(platform.options) == 1
 
 
 def test_pending_at_start_and_stop_preserves_command():
@@ -134,15 +210,17 @@ def test_catalog_failure_during_vote_does_not_block_submission():
 
 
 def test_catalog_retry_and_two_options():
-    session, game, platform, _ = setup_session()
+    session, game, platform, now = setup_session()
     game.error = True
     session.tick()
     assert session.snapshot().state is SessionState.WAITING_CATALOG
     game.error = False
     game.effects = ["one"]
+    now[0] += 1
     session.tick()
     assert not platform.options
     game.effects.append("two")
+    now[0] += 1
     session.tick()
     assert len(platform.options[0]) == 2
     assert not session.vote("user", "3")
@@ -213,16 +291,18 @@ def test_event_requires_timezone_and_respects_monotonic_deadline():
 
 
 def test_session_snapshot_tracks_changes_without_rebuilding_unchanged_rounds():
-    session, game, _, _ = setup_session()
+    session, game, _, now = setup_session()
     game.error = True
     session.tick()
     unavailable = session.snapshot()
     game.error = False
     game.effects = ["one"]
+    now[0] += 1
     session.tick()
     assert session.snapshot().state == unavailable.state
     assert session.snapshot().message != unavailable.message
     game.effects.append("two")
+    now[0] += 1
     session.tick()
     opened = session.snapshot()
     session.tick()

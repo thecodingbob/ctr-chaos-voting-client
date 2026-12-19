@@ -113,7 +113,11 @@ leaves any pending command in place. Simulation never posts to Twitch.
    while the current token is valid. An uncertain refresh exchange is never
    repeated with the same refresh token.
 
-An existing `command` blocks new rounds, including after a restart. Stopping
+An existing `command` blocks new rounds, including after a restart. The client
+checks on the next tick after submission, then at most four times per second
+while the command remains pending. Missing, invalid or insufficient catalogs
+are retried once per second. The client logs the reason when it changes.
+These waits do not delay chat reception or Stop. Stopping
 leaves submitted commands in place for possible later consumption. When the
 file disappears, the game has consumed the command. Activation is unconfirmed.
 The presence of `effects` alone does not establish that the game is running.

@@ -53,6 +53,26 @@ def test_submission_and_consumption(game: GameFiles, tmp_path: Path) -> None:
     assert not game.command_pending()
 
 
+def test_cleanup_after_failed_rename(game, tmp_path, monkeypatch):
+    def fail(source, destination):
+        raise PermissionError
+
+    monkeypatch.setattr(Path, "rename", fail)
+    with pytest.raises(GameFileError):
+        game.submit("one")
+    assert not (tmp_path / "chaos" / "command.tmp").exists()
+    assert not game.command_pending()
+
+
+def test_successful_rename_needs_no_cleanup(game, monkeypatch):
+    def unexpected_unlink(*args, **kwargs):
+        pytest.fail("The temporary file has already been renamed")
+
+    monkeypatch.setattr(Path, "unlink", unexpected_unlink)
+    game.submit("one")
+    assert game.command_pending()
+
+
 def test_existing_temporary_file_is_not_overwritten(game: GameFiles, tmp_path: Path) -> None:
     temporary = tmp_path / "chaos" / "command.tmp"
     temporary.write_bytes(b"existing")
