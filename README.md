@@ -138,6 +138,10 @@ In **Settings → Actions → General → Workflow permissions**, enable
 GitHub Actions builds the merged commit, checks the version and checksum,
 then tags it and publishes the executable, checksum and generated release notes.
 To release the current version without incrementing it, push a matching
-`vMAJOR.MINOR.PATCH` tag on the release commit instead.
+`vMAJOR.MINOR.PATCH` tag on a commit in the history of `main`.
+
+If an upload fails, rerun the failed job. It replaces both files in the
+automated draft and verifies the tag before publishing. Published releases
+and manual drafts are left alone.
 
 </details>
