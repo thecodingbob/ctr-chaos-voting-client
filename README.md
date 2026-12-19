@@ -121,24 +121,23 @@ for the game file protocol.
 With Python 3.15 x64 and Tkinter installed, run `.\scripts\build.ps1` from
 PowerShell. It creates a separate environment under `build`, runs the checks
 and writes `dist\CTREChaosVoting.exe` and its SHA-256 checksum.
-Set `__version__` in `chaos_voting/__init__.py` before a release. The build
-uses it for both the Windows file and product versions.
+The build uses `__version__` in `chaos_voting/__init__.py` for both Windows versions.
 
 Use `.\scripts\build.ps1 -OneDir` for troubleshooting. Keep the entire
 `dist\CTREChaosVoting` folder together in this mode.
 
 ### Publish a release
 
-After merging the version change, tag the release commit on `main` and push
-the tag. For example, for version `0.1.0` run these commands from that commit.
+In **Settings → Actions → General → Workflow permissions**, enable
+**Allow GitHub Actions to create and approve pull requests** once.
 
-```powershell
-git tag v0.1.0
-git push origin v0.1.0
-```
+1. Open **Actions → Prepare release → Run workflow** on `main`.
+2. Choose **patch**, **minor** or **major** and run the workflow.
+3. Review the version PR, approve the CI run if prompted, then merge it.
 
-Pushing a `vMAJOR.MINOR.PATCH` tag triggers a Windows build. GitHub Actions
-checks the executable version and checksum, then publishes the executable,
-checksum and generated release notes automatically.
+GitHub Actions builds the merged commit, checks the version and checksum,
+then tags it and publishes the executable, checksum and generated release notes.
+To release the current version without incrementing it, push a matching
+`vMAJOR.MINOR.PATCH` tag on the release commit instead.
 
 </details>
