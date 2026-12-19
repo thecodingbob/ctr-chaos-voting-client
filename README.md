@@ -120,6 +120,8 @@ for the game file protocol.
 With Python 3.15 x64 and Tkinter installed, run `.\scripts\build.ps1` from
 PowerShell. It creates a separate environment under `build`, runs the checks
 and writes `dist\CTREChaosVoting.exe` and its SHA-256 checksum.
+Set `__version__` in `chaos_voting/__init__.py` before a release. The build
+uses it for both the Windows file and product versions.
 
 Use `.\scripts\build.ps1 -OneDir` for troubleshooting. Keep the entire
 `dist\CTREChaosVoting` folder together in this mode.

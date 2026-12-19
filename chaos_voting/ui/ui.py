@@ -51,6 +51,8 @@ class DesktopApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("CTRE Chaos Voting")
+        if root.tk.call("tk", "windowingsystem") == "win32":
+            root.iconbitmap(str(Path(__file__).with_name("chaos.ico")))
         root.minsize(520, 400)
 
         self.game_directory = tk.StringVar(root)
