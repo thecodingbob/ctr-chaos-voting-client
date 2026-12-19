@@ -10,8 +10,8 @@ from chaos_voting.game.files import GameFiles
 from chaos_voting.runner import SessionRunner
 from chaos_voting.session import Session, SessionSnapshot, SessionState
 from chaos_voting.simulation import PreviewGame, SimulatedChat, SimulatedReceiver, Simulation
+from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
-from chaos_voting.twitch.auth import TwitchCredentials
 from chaos_voting.twitch.chat import TwitchPlatform
 from chaos_voting.twitch.eventsub import TwitchEventSub
 
@@ -29,9 +29,9 @@ class SessionWorker:
         self._winner: str | None = None
 
     def start(self, directory: Path, duration: float, client_id: str,
-              credentials: TwitchCredentials, *, audience: VoteAudience = VoteAudience.EVERYONE) -> None:
+              credentials: TwitchAccess, *, audience: VoteAudience = VoteAudience.EVERYONE) -> None:
         def twitch() -> SessionRunner:
-            account = client_id, credentials.access_token, credentials.user_id
+            account = client_id, credentials, credentials.user_id
             logger.info("Twitch voting audience: %s", audience.value)
             platform = TwitchPlatform(*account, audience=audience)
             session = Session(GameFiles(directory), platform, duration)

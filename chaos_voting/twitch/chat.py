@@ -12,6 +12,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from chaos_voting.platform import PlatformError, VotingPlatform
+from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.voting import RoundResult
 
@@ -30,7 +31,7 @@ class TwitchPlatform(VotingPlatform):
     """
 
     def __init__(
-        self, client_id: str, access_token: str, user_id: str, *,
+        self, client_id: str, access_token: str | TwitchAccess, user_id: str, *,
         audience: VoteAudience = VoteAudience.EVERYONE,
         opener: Callable = urlopen,
     ) -> None:
@@ -74,8 +75,12 @@ class TwitchPlatform(VotingPlatform):
             "sender_id": self._user_id,
             "message": message,
         }).encode("utf-8")
+        access = self._access_token
+        token = access.current() if isinstance(access, TwitchAccess) else access
+        if not token:
+            raise PlatformError("Twitch authorization unavailable")
         request = Request(_CHAT_URL, data=body, headers={
-            "Authorization": f"Bearer {self._access_token}",
+            "Authorization": f"Bearer {token}",
             "Client-Id": self._client_id,
             "Content-Type": "application/json",
         }, method="POST")
@@ -83,6 +88,8 @@ class TwitchPlatform(VotingPlatform):
             with self._opener(request, timeout=10) as response:
                 payload = json.load(response)
         except HTTPError as exc:
+            if exc.code == 401 and isinstance(access, TwitchAccess):
+                access.invalidate(token)
             logger.warning("Twitch chat request failed with HTTP status %d", exc.code)
             raise PlatformError(f"Twitch chat request failed (HTTP {exc.code})") from None
         except (URLError, OSError, HTTPException, ValueError, UnicodeError):

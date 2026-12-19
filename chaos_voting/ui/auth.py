@@ -7,8 +7,9 @@ from threading import Event, Thread
 from time import monotonic
 from tkinter import ttk
 
+from chaos_voting.twitch.access import TwitchAccess, maintain_access
 from chaos_voting.twitch.audience import VoteAudience
-from chaos_voting.twitch.auth import AuthenticationError, TwitchCredentials, TwitchDeviceAuth
+from chaos_voting.twitch.auth import AuthenticationError, TwitchDeviceAuth
 
 logger = logging.getLogger(__name__)
 _POLL_SECONDS = 1.0
@@ -17,6 +18,7 @@ _UI_POLL_MS = 200
 
 def authorize(client_id: str, events: Queue, stop: Event, *, auth_factory=TwitchDeviceAuth) -> None:
     """Run the network portion on a worker; never put secrets into logs."""
+    access = None
     try:
         auth = auth_factory(client_id)
         device = auth.start()
@@ -27,17 +29,23 @@ def authorize(client_id: str, events: Queue, stop: Event, *, auth_factory=Twitch
             started = monotonic()
             credentials = auth.poll()
             if credentials is not None:
-                if not stop.is_set():
-                    events.put(("credentials", (credentials, started + credentials.expires_in)))
+                if stop.is_set():
+                    return
+                access = TwitchAccess(credentials, started)
+                events.put(("credentials", (access, credentials.login)))
+                maintain_access(auth, access, credentials, started, stop)
                 return
     except AuthenticationError:
         logger.warning("Twitch authorization failed")
-        if not stop.is_set():
+        if access is None and not stop.is_set():
             events.put(("error", "Twitch authorization failed. Check the client ID and try again."))
     except Exception:  # noqa: BLE001 - do not expose exceptions from network boundaries
         logger.error("Unexpected Twitch authorization failure")
-        if not stop.is_set():
+        if access is None and not stop.is_set():
             events.put(("error", "Unexpected Twitch authorization failure."))
+    finally:
+        if access is not None:
+            access.invalidate()
 
 
 class AuthPanel(ttk.LabelFrame):
@@ -47,8 +55,7 @@ class AuthPanel(ttk.LabelFrame):
         self.client_id = tk.StringVar(self)
         self.status = tk.StringVar(self, value="Not connected")
         self.verification_uri = tk.StringVar(self)
-        self.credentials: TwitchCredentials | None = None
-        self._expires_at: float | None = None
+        self.credentials: TwitchAccess | None = None
         self.client_id.trace_add("write", self._client_id_changed)
         self._events: Queue = Queue()
         self._stop = Event()
@@ -80,12 +87,12 @@ class AuthPanel(ttk.LabelFrame):
         if not client_id:
             self.status.set("Enter a Twitch application Client ID.")
             return
-        if self._worker is not None and self._worker.is_alive():
+        if self.credentials is None and self._worker is not None and self._worker.is_alive():
             return
-        self.credentials = None
-        self._expires_at = None
+        self._disconnect()
         self.verification_uri.set("")
-        self._stop.clear()
+        self._stop = Event()
+        self._events = Queue()
         self.connect_button.configure(state="disabled")
         self.client_entry.configure(state="disabled")
         self.status.set("Requesting Twitch authorization…")
@@ -103,9 +110,9 @@ class AuthPanel(ttk.LabelFrame):
                 self.verification_uri.set(uri)
                 self.status.set(f"Open the address below and enter code: {code}")
             elif kind == "credentials":
-                self.credentials, self._expires_at = value
+                self.credentials, login = value
                 self.verification_uri.set("")
-                self.status.set(f"Authorized as {self.credentials.login}; token validity is not monitored")
+                self.status.set(f"Authorized as {login}. Automatic renewal enabled.")
                 self.connect_button.configure(state="normal")
                 self.client_entry.configure(state="normal")
             elif kind == "error":
@@ -113,20 +120,24 @@ class AuthPanel(ttk.LabelFrame):
                 self.status.set(value)
                 self.connect_button.configure(state="normal")
                 self.client_entry.configure(state="normal")
-        if self._expires_at is not None and monotonic() >= self._expires_at:
-            self.credentials = None
-            self._expires_at = None
-            self.status.set("Twitch authorization expired; reconnect.")
+        if self.credentials is not None and self.credentials.current() is None:
+            self._disconnect()
+            self.status.set("Twitch authorization lost. Reconnect to Twitch.")
         self._timer = self.after(_UI_POLL_MS, self._drain_events)
+
+    def _disconnect(self) -> None:
+        self._stop.set()
+        if self.credentials is not None:
+            self.credentials.invalidate()
+            self.credentials = None
+        self._worker = None
 
     def _client_id_changed(self, *_args: object) -> None:
         if self.credentials is not None:
-            self.credentials = None
-            self._expires_at = None
+            self._disconnect()
             self.status.set("Client ID changed; reconnect to Twitch.")
 
     def _on_destroy(self, event: tk.Event) -> None:
         if event.widget is self:
-            self._stop.set()
+            self._disconnect()
             self.after_cancel(self._timer)
-            self.credentials = None

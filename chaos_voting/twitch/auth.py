@@ -179,6 +179,15 @@ class TwitchDeviceAuth:
         logger.info("Twitch token refresh exchanged; validating replacement token")
         return self._validate_pending()
 
+    def validate(self, credentials: TwitchCredentials) -> TwitchCredentials | None:
+        """Check the current grant. A transient failure leaves only validation pending."""
+        if self._authorization is not None or self._pending_tokens is not None:
+            raise AuthenticationError("A Twitch authorization is already in progress")
+        self._expected_user_id = credentials.user_id
+        self._pending_tokens = credentials.access_token, credentials.refresh_token
+        self._interval = 5
+        return self._validate_pending()
+
     def _validate_pending(self) -> TwitchCredentials | None:
         assert self._pending_tokens is not None
         token, refresh_token = self._pending_tokens
@@ -208,7 +217,7 @@ class TwitchDeviceAuth:
             raise AuthenticationError("Twitch token validation failed or permissions are missing")
         self._pending_tokens = None
         self._expected_user_id = None
-        logger.info("Twitch user authorization completed and token validated")
+        logger.info("Twitch token validated")
         return TwitchCredentials(user_id=validation["user_id"], login=validation["login"],
                                  expires_in=validation["expires_in"], access_token=token,
                                  refresh_token=refresh_token)

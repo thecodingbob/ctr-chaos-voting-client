@@ -6,6 +6,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
+from chaos_voting.twitch.access import TwitchAccess, maintain_access
 from chaos_voting.twitch.auth import AuthenticationError, TwitchCredentials, TwitchDeviceAuth
 
 DEVICE = {"device_code": "device-secret", "user_code": "ABC123", "expires_in": 30,
@@ -203,3 +204,91 @@ def test_other_uncertain_refresh_responses_are_not_retried(response):
     with pytest.raises(AuthenticationError, match="already been used"):
         auth.refresh(credentials)
     assert len(server.requests) == 1
+
+
+class ScheduledStop:
+    def __init__(self, until):
+        self.now = 0
+        self.until = until
+
+    def clock(self):
+        return self.now
+
+    def is_set(self):
+        return self.now >= self.until
+
+    def wait(self, seconds):
+        self.now = min(self.now + seconds, self.until)
+        return self.is_set()
+
+
+def test_hourly_check_then_refresh_and_retry_only_validation():
+    stop = ScheduledStop(7200)
+    calls = []
+    server = TwitchServer(
+        URLError("temporary"), {**VALIDATION, "expires_in": 3595},
+        TOKEN, URLError("temporary"), VALIDATION,
+    )
+
+    def opener(request, **kwargs):
+        calls.append((stop.now, request.get_method()))
+        return server(request, **kwargs)
+
+    auth = TwitchDeviceAuth("client", opener=opener, clock=stop.clock)
+    credentials = TwitchCredentials("123", "channel", 7200, "old", "refresh")
+    access = TwitchAccess(credentials, 0, clock=stop.clock)
+    maintain_access(auth, access, credentials, 0, stop, clock=stop.clock)
+    assert calls == [(3600, "GET"), (3605, "GET"), (6900, "POST"), (6900, "GET"), (6905, "GET")]
+    assert server.requests[0].get_header("Authorization") == "OAuth old"
+    assert server.requests[-1].get_header("Authorization") == "OAuth access-secret"
+    access.invalidate("old")
+    assert access.current() == "access-secret"
+    assert "access-secret" not in repr(access)
+    stop.now = 10505
+    assert access.current() is None
+
+
+def test_wake_near_expiry_refreshes_instead_of_waiting_for_hourly_check():
+    class SleepingStop(ScheduledStop):
+        def wait(self, seconds):
+            if self.now == 0:
+                self.now = 7000
+            return super().wait(seconds)
+
+    stop = SleepingStop(7200)
+    server = TwitchServer(TOKEN, VALIDATION)
+    auth = TwitchDeviceAuth("client", opener=server, clock=stop.clock)
+    credentials = TwitchCredentials("123", "channel", 7200, "old", "first")
+    access = TwitchAccess(credentials, 0, clock=stop.clock)
+    maintain_access(auth, access, credentials, 0, stop, clock=stop.clock)
+    assert [r.get_method() for r in server.requests] == ["POST", "GET"]
+    assert access.current() == "access-secret"
+
+
+def test_short_lived_grants_rotate_once_per_generation():
+    stop = ScheduledStop(61)
+    validation = {**VALIDATION, "expires_in": 60}
+    server = TwitchServer(TOKEN, validation, {**TOKEN, "refresh_token": "third"}, validation)
+    auth = TwitchDeviceAuth("client", opener=server, clock=stop.clock)
+    credentials = TwitchCredentials("123", "channel", 60, "old", "first")
+    access = TwitchAccess(credentials, 0, clock=stop.clock)
+    maintain_access(auth, access, credentials, 0, stop, clock=stop.clock)
+    assert [parse_qs(r.data.decode())["refresh_token"] for r in server.requests if r.data] == [
+        ["first"], ["refresh-secret"]
+    ]
+
+
+@pytest.mark.parametrize("response", [
+    HTTPError("url", 401, "revoked", {}, None),
+    {**VALIDATION, "scopes": []}, {**VALIDATION, "user_id": "other"},
+])
+def test_periodic_validation_rejects_lost_grant(response):
+    stop = ScheduledStop(7200)
+    server = TwitchServer(response)
+    auth = TwitchDeviceAuth("client", opener=server, clock=stop.clock)
+    credentials = TwitchCredentials("123", "channel", 7200, "old", "refresh")
+    access = TwitchAccess(credentials, 0, clock=stop.clock)
+    with pytest.raises(AuthenticationError):
+        maintain_access(auth, access, credentials, 0, stop, clock=stop.clock)
+    assert len(server.requests) == 1
+    assert server.requests[0].get_method() == "GET"

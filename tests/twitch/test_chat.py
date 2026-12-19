@@ -7,13 +7,36 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from chaos_voting.platform import PlatformError
+from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
+from chaos_voting.twitch.auth import TwitchCredentials
 from chaos_voting.twitch.chat import TwitchPlatform
 from chaos_voting.voting import RoundResult
 
 
 class Response(io.BytesIO):
     pass
+
+
+def test_announcements_use_latest_grant_and_stop_on_401():
+    access = TwitchAccess(TwitchCredentials("123", "login", 60, "old", "first"), 0, clock=lambda: 0)
+    headers = []
+
+    def send(request, *, timeout):
+        headers.append(request.get_header("Authorization"))
+        if len(headers) == 2:
+            raise HTTPError("url", 401, "unauthorized", {}, None)
+        return Response(b'{"data":[{"is_sent":true}]}')
+
+    platform = TwitchPlatform("client", access, "123", opener=send)
+    platform.announce_options(("first", "second"))
+    access.update(TwitchCredentials("123", "login", 60, "new", "second"), 0)
+    with pytest.raises(PlatformError):
+        platform.announce_result(RoundResult("first", 1, 1, False))
+    assert access.current() is None
+    with pytest.raises(PlatformError):
+        platform.announce_options(("first", "second"))
+    assert headers == ["Bearer old", "Bearer new"]
 
 
 @pytest.mark.parametrize("audience", list(VoteAudience))

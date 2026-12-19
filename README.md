@@ -33,9 +33,12 @@ The project currently contains a platform-independent voting round, a game
 file adapter, and explicitly driven session orchestration with tests. The
 session requires a platform adapter to forward connection changes and votes,
 and a caller to schedule ticks. The Twitch adapter can send announcements via
-the Helix API. A public-client device authorization flow obtains and validates
-tokens in memory and supports explicit token refresh; token storage, automatic
-refresh and periodic validation are not yet implemented. An explicitly driven
+the Helix API. A public-client device authorization flow keeps tokens in memory.
+The authorization worker validates the grant at sign-in and hourly while
+connected, even between voting sessions. It renews the token five minutes
+before expiry (halfway through the remaining lifetime for short grants).
+Chat requests and new EventSub subscriptions use the latest validated token.
+An explicitly driven
 EventSub receiver can subscribe and forward chat events. A blocking runner
 connects it to the session, drains notifications before ticks, and retries
 connections until asked to stop.
@@ -95,7 +98,11 @@ leaves any pending command in place. Simulation never posts to Twitch.
    The window shows live counts, remaining time, the last winner,
    waiting states, errors and recent logs.
 6. Click **Stop** before changing settings. Stop and window close wait for
-   in-flight operations to finish. Reauthorize after token expiry.
+   in-flight operations to finish. If Twitch rejects the current token, revokes
+   access, or renewal fails, voting stops. Use **Connect Twitch** again and
+   restart the session. Temporary validation failures retry in the background
+   while the current token is valid. An uncertain refresh exchange is never
+   repeated with the same refresh token.
 
 An existing `command` blocks new rounds, including after a restart. Stopping
 leaves submitted commands in place for possible later consumption. When the

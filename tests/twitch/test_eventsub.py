@@ -10,7 +10,9 @@ import pytest
 from chaos_voting.clock import Clock
 from chaos_voting.game.files import GameFiles
 from chaos_voting.session import Session, SessionState
+from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
+from chaos_voting.twitch.auth import TwitchCredentials
 from chaos_voting.twitch.eventsub import EventSubError, TwitchEventSub
 from chaos_voting.voting import RoundState
 
@@ -43,7 +45,8 @@ def notification(event_id="event", text="1", user="private-user", **fields):
                    subscription_type="channel.chat.message")
 
 
-def setup(*messages, response=None, clock=lambda: 0, audience=VoteAudience.EVERYONE):
+def setup(*messages, response=None, clock=lambda: 0, audience=VoteAudience.EVERYONE,
+          token="secret-token"):
     socket = Socket(WELCOME, *messages)
     events, requests = [], []
 
@@ -51,12 +54,27 @@ def setup(*messages, response=None, clock=lambda: 0, audience=VoteAudience.EVERY
         requests.append(request)
         return io.BytesIO(json.dumps(response or {"data": [{"status": "enabled"}]}).encode())
 
-    receiver = TwitchEventSub("client", "secret-token", "123", on_connection=events.append,
+    receiver = TwitchEventSub("client", token, "123", on_connection=events.append,
                               audience=audience,
                               on_message=lambda user, text, event_id, timestamp:
                               events.append((user, text, event_id, timestamp)),
                               connector=lambda *args, **kwargs: socket, opener=subscribe, clock=clock)
     return receiver, socket, events, requests
+
+
+def test_reconnect_uses_rotated_access_and_revocation_invalidates_it():
+    access = TwitchAccess(TwitchCredentials("123", "login", 60, "old", "first"), 0, clock=lambda: 0)
+    revoked = message("revocation", {"subscription": {"status": "authorization_revoked"}})
+    receiver, _, events, requests = setup(WELCOME, revoked, token=access)
+    receiver.open()
+    access.update(TwitchCredentials("123", "login", 60, "new", "second"), 0)
+    receiver.close()
+    receiver.open()
+    assert [r.get_header("Authorization") for r in requests] == ["Bearer old", "Bearer new"]
+    with pytest.raises(EventSubError):
+        receiver.receive()
+    assert access.current() is None
+    assert events == [True, False, True, False]
 
 
 @pytest.mark.parametrize(("audience", "accepted"), [

@@ -5,13 +5,15 @@ from unittest.mock import Mock
 
 from chaos_voting.runner import SessionRunner
 from chaos_voting.session import Session, SessionState
+from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.twitch.auth import TwitchCredentials
 from chaos_voting.ui.ui import round_details
 from chaos_voting.ui.worker import SessionWorker
 from chaos_voting.voting import RoundResult
 
-CREDENTIALS = TwitchCredentials("id", "login", 60, "access", "refresh")
+CREDENTIALS = TwitchAccess(TwitchCredentials("id", "login", 60, "access", "refresh"), 0,
+                           clock=lambda: 0)
 
 
 def test_worker_round_to_pending_command(tmp_path, monkeypatch):
@@ -27,6 +29,7 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
         calls = 0
 
         def __init__(self, *args, audience, on_connection, on_message):
+            assert args[1] is CREDENTIALS
             assert audience is VoteAudience.SUBSCRIBERS
             self.open = lambda: on_connection(True)
             self.vote = on_message
@@ -56,6 +59,7 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
     try:
         assert voted.wait(5)
         assert platform.call_args.kwargs["audience"] is VoteAudience.SUBSCRIBERS
+        assert platform.call_args.args[1] is CREDENTIALS
         snapshot, winner = worker.read()
         assert snapshot.state is SessionState.VOTING
         assert snapshot.round.counts == (0, 1, 0)
