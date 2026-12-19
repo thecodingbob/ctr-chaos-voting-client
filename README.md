@@ -82,7 +82,7 @@ leaves any pending command in place. Simulation never posts to Twitch.
 3. Enter the Client ID of your own public Twitch application or one supplied
    by the project maintainer. The field masks the ID on screen. Click **Connect
    Twitch** and follow the device authorization instructions. Check the displayed
-   account before starting. Settings and credentials are kept only in memory.
+   account before starting. The Client ID is saved locally in plain text.
 4. Choose **Who can vote?** in the Twitch tab before starting. **Everyone**
    is the default. **Subscribers only** accepts subscriber and founder badges,
    **VIPs only** accepts the VIP badge, and **Subscribers or VIPs** accepts
@@ -109,6 +109,19 @@ leaves submitted commands in place for possible later consumption. When the
 file disappears, the game has consumed the command. Activation is unconfirmed.
 The presence of `effects` alone does not establish that the game is running.
 
+## Local preferences
+
+On normal exit, the desktop app saves preferences to
+`%LOCALAPPDATA%\CTR Chaos Voting\preferences.json`. It restores the Chaos
+folder, voting duration, Twitch Client ID, voting audience, selected tab,
+simulated viewer count, tie setting and OBS overlay switch. An enabled
+overlay starts its local server when you reopen the app.
+
+The Client ID is masked on screen and stored in plain text. Twitch tokens
+and authorization codes stay in memory. Voting always requires **Start**.
+Simulation starts in preview mode even if you previously used real game files.
+To reset preferences, close the app and delete the preferences file.
+
 ## Optional OBS overlay
 
 1. Enable **OBS overlay** in the desktop app and click **Copy URL**.
@@ -129,7 +142,7 @@ each countdown second. The page reconnects automatically after interruptions.
 If OBS never loaded the page or still has the old polling version, refresh
 the browser source once with the overlay enabled.
 
-The overlay is off by default. It binds only to IPv4 loopback and serves a
+The overlay is off on first launch. It binds only to IPv4 loopback and serves a
 read-only page and voting data accessible to local programs. It has no login,
 control endpoints or external assets. If port 8765 is busy, the overlay stays
 off and voting continues independently.

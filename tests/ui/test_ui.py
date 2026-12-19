@@ -25,6 +25,7 @@ def desktop(tmp_path, monkeypatch):
     app.status, app.details = Mock(), Mock()
     app._closing, app._worker = False, None
     app._lock_settings = Mock()
+    app._save_preferences = Mock()
     worker = Mock(stop=Event())
     worker.read.return_value = (SimpleNamespace(message="Stopped", round=None), None)
     worker.is_alive.return_value = True
@@ -51,6 +52,7 @@ def test_session_controls_wait_for_worker_before_closing(desktop, expire):
     worker.is_alive.return_value = False
     app._poll_session()
     app.root.destroy.assert_called_once()
+    app._save_preferences.assert_called_once()
     app.overlay.close.assert_called_once()
     assert app._worker is None
 
@@ -144,4 +146,5 @@ def test_overlay_toggle_is_independent_of_session(monkeypatch):
     app.overlay.start.side_effect = OSError("address in use")
     app._toggle_overlay()
     app.overlay_enabled.set.assert_called_once_with(False)
+    assert app._overlay_requested is True
     error.assert_called_once()

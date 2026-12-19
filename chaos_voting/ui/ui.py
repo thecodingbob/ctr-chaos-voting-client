@@ -2,7 +2,7 @@
 
 import logging
 import tkinter as tk
-from math import ceil, isfinite
+from math import ceil
 from pathlib import Path
 from time import monotonic
 from tkinter import filedialog, messagebox, ttk
@@ -11,6 +11,7 @@ from chaos_voting.overlay import Overlay
 from chaos_voting.session import SessionSnapshot, SessionState
 from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.ui.auth import AuthPanel
+from chaos_voting.ui.preferences import Preferences, parse_duration, preferences_path
 from chaos_voting.ui.simulation import SimulationPanel
 from chaos_voting.ui.ui_logs import LogPanel
 from chaos_voting.ui.worker import SessionWorker
@@ -45,13 +46,7 @@ def validate_settings(game_directory: str | None, duration: str) -> tuple[Path |
         directory = Path(game_directory.strip())
         if not directory.is_dir():
             raise ValueError("The selected Chaos files folder does not exist.")
-    try:
-        seconds = float(duration)
-    except ValueError:
-        raise ValueError("Voting duration must be a number of seconds.") from None
-    if not isfinite(seconds) or seconds <= 0:
-        raise ValueError("Voting duration must be a positive finite number.")
-    return directory, seconds
+    return directory, parse_duration(duration)
 
 
 class DesktopApp:
@@ -61,7 +56,7 @@ class DesktopApp:
         root.minsize(520, 400)
 
         self.game_directory = tk.StringVar(root)
-        self.duration = tk.StringVar(root, value="20")
+        self.duration = tk.StringVar(root)
         self.status = tk.StringVar(root, value="Session stopped")
         self.details = tk.StringVar(root)
         self.overlay = Overlay()
@@ -81,8 +76,50 @@ class DesktopApp:
         self._build_platforms(content)
         self._build_session(content)
         LogPanel(content).grid(row=3, column=0, sticky="nsew", pady=(12, 0))
+        self._restore_preferences()
         root.protocol("WM_DELETE_WINDOW", self._close)
         self._poll_session()
+
+    def _restore_preferences(self) -> None:
+        self._preferences = prefs = Preferences.load(preferences_path())
+        self.game_directory.set(prefs.game_directory)
+        self.duration.set(prefs.duration)
+        self.auth.client_id.set(prefs.client_id)
+        self.auth.audience_box.set(prefs.audience.value)
+        self.simulation.viewers.set(str(prefs.simulation.viewers))
+        self.simulation.tie.set(prefs.simulation.tie)
+        if prefs.simulating:
+            self.platforms.select(self.simulation)
+        self._overlay_requested = prefs.overlay_enabled
+        if prefs.overlay_enabled:
+            self.overlay_enabled.set(True)
+            self._toggle_overlay()
+
+    def _save_preferences(self) -> None:
+        duration = self.duration.get().strip()
+        try:
+            parse_duration(duration)
+        except ValueError:
+            duration = self._preferences.duration
+        try:
+            simulation = self.simulation.settings()
+        except ValueError:
+            simulation = self._preferences.simulation
+        prefs = Preferences(
+            game_directory=self.game_directory.get().strip(),
+            duration=duration,
+            client_id=self.auth.client_id.get().strip(),
+            audience=VoteAudience(self.auth.audience_box.get()),
+            overlay_enabled=self._overlay_requested,
+            simulating=self.simulating,
+            simulation=simulation,
+        )
+        try:
+            prefs.save(preferences_path())
+        except OSError:
+            logging.getLogger(__name__).warning("Could not save preferences")
+            messagebox.showwarning("Preferences", "Could not save preferences. Check access to "
+                                   "your local application data folder.", parent=self.root)
 
     def _build_settings(self, content: ttk.Frame) -> None:
         settings = ttk.LabelFrame(content, text="Configuration", padding=10)
@@ -112,7 +149,9 @@ class DesktopApp:
         self.copy_button.grid(row=0, column=2)
 
     def _toggle_overlay(self) -> None:
-        if self.overlay_enabled.get():
+        # A temporarily occupied port should not erase the user's preference.
+        self._overlay_requested = self.overlay_enabled.get()
+        if self._overlay_requested:
             try:
                 self.overlay_url.set(self.overlay.start())
             except (OSError, RuntimeError):
@@ -265,6 +304,7 @@ class DesktopApp:
         if self._worker is None:
             if self._closing:
                 self.overlay.close()
+                self._save_preferences()
                 self.root.destroy()
                 return
             ready = self.simulating or self.auth.credentials is not None
