@@ -1,0 +1,131 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  pull_request:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.merged &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login == 'github-actions[bot]' &&
+       startsWith(github.head_ref, 'codex/release-v'))
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a commit on main
+        id: source
+        shell: bash
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+            echo "::error::Release commit is not in the history of main"
+            exit 1
+          }
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+          architecture: x64
+      - name: Create build environment with the selected Python
+        run: python -m venv build\venv
+      - name: Lint, test and build
+        run: .\scripts\build.ps1
+      - name: Check executable version against tag
+        id: version
+        run: |
+          $info = (Get-Item dist\CTREChaosVoting.exe).VersionInfo
+          $tag = "v$($info.ProductVersion)"
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $info.FileVersion -ne $info.ProductVersion) {
+            throw "Invalid executable version $tag"
+          }
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            if ($env:GITHUB_HEAD_REF -cnotlike "codex/release-$tag-*") {
+              throw "Release branch does not match $tag"
+            }
+          } elseif ($env:GITHUB_REF_NAME -cne $tag) {
+            throw "Tag $env:GITHUB_REF_NAME does not match $tag"
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: |
+            dist/CTREChaosVoting.exe
+            dist/CTREChaosVoting.exe.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency: release-${{ needs.build.outputs.tag }}
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      COMMIT: ${{ needs.build.outputs.commit }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+      - name: Verify checksum
+        run: sha256sum --check CTREChaosVoting.exe.sha256
+      - name: Tag the merged release commit
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          refs="repos/$GITHUB_REPOSITORY/git/refs"
+          # A rerun may reuse the tag only if it points to this exact commit.
+          if ! gh api "$refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" --silent; then
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+            [[ "$existing" == "$COMMIT" ]] || exit 1
+          fi
+      - name: Prepare or resume the draft and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          verify_tag() {
+            local actual
+            actual=$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)
+            if [[ "$actual" != "$COMMIT" ]]; then
+              echo "::error::Tag $TAG no longer points to the built commit $COMMIT"
+              exit 1
+            fi
+          }
+
+          verify_tag
+          # Listing releases includes drafts and fails closed on API errors.
+          state=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+            jq -r --arg tag "$TAG" --arg commit "$COMMIT" '.[] | select(.tag_name == $tag) |
+              if .draft == false then "published"
+              elif .author.login == "github-actions[bot]" and .target_commitish == $commit
+              then "resume" else "conflict" end')
+          case "$state" in
+            published) echo "$TAG is already published"; exit 0 ;;
+            resume) echo "Resuming draft for $TAG" ;;
+            "") gh release create "$TAG" --draft --verify-tag --target "$COMMIT" \
+                  --generate-notes --title "CTRE Chaos Voting $TAG" ;;
+            *) echo "::error::Review conflicting drafts for $TAG before retrying"; exit 1 ;;
+          esac
+
+          gh release upload "$TAG" --clobber CTREChaosVoting.exe CTREChaosVoting.exe.sha256
+          verify_tag
+          gh release edit "$TAG" --draft=false --tag "$TAG" --verify-tag

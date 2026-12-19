@@ -5,6 +5,12 @@ Viewers vote by typing a number. OBS can show the live results.
 
 ## Run on Windows
 
+Download `CTREChaosVoting.exe` from [Releases](https://github.com/thecodingbob/ctr-chaos-voting-client/releases)
+and double-click it on Windows x64. Python is included.
+
+<details>
+<summary>Run from source instead</summary>
+
 Install Python 3.15 with Tkinter. In PowerShell, run these commands once
 from the project folder.
 
@@ -18,6 +24,8 @@ Launch the client from the same folder.
 ```powershell
 .\.venv\Scripts\python.exe -m chaos_voting.ui
 ```
+
+</details>
 
 ## Try a practice round
 
@@ -88,7 +96,7 @@ Uncheck **OBS overlay** to hide it.
 
 The **Client ID** is masked on screen and saved in plain text. Twitch tokens
 and authorization codes stay in memory. To reset preferences, close the client
-and delete `%LOCALAPPDATA%\CTR Chaos Voting\preferences.json`.
+and delete `%LOCALAPPDATA%\CTRE Chaos Voting\preferences.json`.
 
 The overlay reopens if you left it enabled. Voting always starts manually,
 and simulation reopens in preview mode.
@@ -107,5 +115,33 @@ After setting up the virtual environment, run the following in PowerShell.
 The automated tests run without Twitch, CTR or OBS. Full live verification
 with all three is still pending. See the [Chaos external provider specification](https://github.com/thecodingbob/ctr-native/blob/master/docs/features/CHAOS_EXTERNAL_PROVIDER.md)
 for the game file protocol.
+
+### Build the Windows executable
+
+With Python 3.15 x64 and Tkinter installed, run `.\scripts\build.ps1` from
+PowerShell. It creates a separate environment under `build`, runs the checks
+and writes `dist\CTREChaosVoting.exe` and its SHA-256 checksum.
+The build uses `__version__` in `chaos_voting/__init__.py` for both Windows versions.
+
+Use `.\scripts\build.ps1 -OneDir` for troubleshooting. Keep the entire
+`dist\CTREChaosVoting` folder together in this mode.
+
+### Publish a release
+
+In **Settings → Actions → General → Workflow permissions**, enable
+**Allow GitHub Actions to create and approve pull requests** once.
+
+1. Open **Actions → Prepare release → Run workflow** on `main`.
+2. Choose **patch**, **minor** or **major** and run the workflow.
+3. Review the version PR, approve the CI run if prompted, then merge it.
+
+GitHub Actions builds the merged commit, checks the version and checksum,
+then tags it and publishes the executable, checksum and generated release notes.
+To release the current version without incrementing it, push a matching
+`vMAJOR.MINOR.PATCH` tag on a commit in the history of `main`.
+
+If an upload fails, rerun the failed job. It replaces both files in the
+automated draft and verifies the tag before publishing. Published releases
+and manual drafts are left alone.
 
 </details>
