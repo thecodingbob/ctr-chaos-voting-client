@@ -53,6 +53,8 @@ function lettering(element, text, size, palette = fire, font = large) {
 const panel = document.querySelector("main");
 const list = document.querySelector("ol");
 const footer = document.querySelector("footer");
+const message = document.querySelector("p");
+const winnerName = footer.querySelector("span");
 
 function fitPanel() {
     if (panel.hidden) return;
@@ -124,23 +126,7 @@ function statusMessage(element, text) {
     }
 }
 
-function show(state) {
-    const open = state.seconds > 0;
-    clock.hidden = !open;
-    if (open) {
-        const minutes = Math.floor(state.seconds / 60);
-        const seconds = String(state.seconds % 60).padStart(2, "0");
-        lettering(clock, minutes + ":" + seconds, headerSize, state.seconds <= 5 ? urgent : fire);
-    }
-    const message = document.querySelector("p");
-    if (open) {
-        const choices = state.options.map(option => option.number).join(" / ");
-        lettering(message, "Vote in chat  " + choices, 3.5, white, small);
-    } else {
-        statusMessage(message, state.seconds === 0 ? "Closing voting..." : state.message);
-    }
-
-    const votes = state.options.map(option => option.votes);
+function showOptions(state, votes) {
     const total = votes.reduce((sum, count) => sum + count, 0);
     const high = Math.max(...votes);
     const unique = votes.filter(count => count === high).length === 1;
@@ -156,10 +142,42 @@ function show(state) {
         effectName(name, option.name);
         lettering(count, String(option.votes), 5, white, small);
     });
-    footer.hidden = !state.winner;
-    if (state.winner) effectName(footer.querySelector("span"), state.winner);
+}
+
+let lastLayout;
+let lastVotes;
+
+function show(state) {
+    const {seconds, options, winner} = state;
+    const timer = seconds > 0
+        ? Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") : "";
+    if (timer) lettering(clock, timer, headerSize, seconds <= 5 ? urgent : fire);
+
+    // Monospaced digits only affect layout when their count changes.
+    const status = seconds === 0 ? "Closing voting..." : state.message;
+    const layout = JSON.stringify([timer.length, timer ? null : status, winner,
+        options.map(({name, votes}) => [name, String(votes).length])]);
+    const votes = options.map(option => option.votes);
+    const counts = votes.join(",");
+    const resize = panel.hidden || layout !== lastLayout;
+    if (resize || counts !== lastVotes) {
+        showOptions(state, votes);
+        lastVotes = counts;
+    }
+    if (!resize) return;
+
+    clock.hidden = !timer;
+    if (timer) {
+        const choices = options.map(option => option.number).join(" / ");
+        lettering(message, "Vote in chat  " + choices, 3.5, white, small);
+    } else {
+        statusMessage(message, status);
+    }
+    footer.hidden = !winner;
+    if (winner) effectName(winnerName, winner);
     panel.hidden = false;
     fitPanel();
+    lastLayout = layout;
 }
 
 function connect() {

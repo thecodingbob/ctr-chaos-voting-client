@@ -1,9 +1,11 @@
+import asyncio
 import json
 from http.client import HTTPConnection, RemoteDisconnected
 from time import monotonic
 from urllib.parse import urlsplit
 
 import pytest
+from websockets.asyncio.client import connect as async_connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
@@ -75,8 +77,14 @@ def stream(url):
 @pytest.mark.parametrize("origin", [None, "https://example.org", "null"])
 def test_foreign_origins_are_rejected(source, origin):
     _, url = source
+
+    # Avoid a Windows race between the sync client's reader and failed handshake cleanup.
+    async def handshake():
+        async with async_connect(f"ws://{urlsplit(url).netloc}/state", origin=origin, proxy=None):
+            pytest.fail("Unexpected WebSocket connection")
+
     with pytest.raises(InvalidStatus) as exc:
-        connect(f"ws://{urlsplit(url).netloc}/state", origin=origin, proxy=None)
+        asyncio.run(handshake())
     assert exc.value.response.status_code == 403
 
 

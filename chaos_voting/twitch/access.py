@@ -5,12 +5,16 @@ from collections.abc import Callable
 from threading import Event, Lock
 from time import monotonic
 
-from chaos_voting.twitch.auth import AuthenticationError, TwitchCredentials, TwitchDeviceAuth
+from chaos_voting.twitch.auth import (
+    VALIDATION_RETRY_SECONDS,
+    AuthenticationError,
+    TwitchCredentials,
+    TwitchDeviceAuth,
+)
 
 logger = logging.getLogger(__name__)
 _VALIDATION_INTERVAL = 3600
 _REFRESH_MARGIN = 300
-_POLL_SECONDS = 5
 _MAX_WAIT_SECONDS = 30
 
 
@@ -64,7 +68,7 @@ def maintain_access(auth: TwitchDeviceAuth, access: TwitchAccess, credentials: T
         else:
             updated = auth.validate(credentials)
         while updated is None:
-            if stop.wait(_POLL_SECONDS):
+            if stop.wait(VALIDATION_RETRY_SECONDS):
                 return
             if access.current() is None:
                 raise AuthenticationError("Twitch authorization expired during validation")

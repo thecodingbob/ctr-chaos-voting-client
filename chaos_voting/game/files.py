@@ -34,7 +34,6 @@ def _valid_slug(slug: str) -> bool:
         return False
     return (
         slug != ""
-        and slug == slug.strip()
         and len(encoded) < 128
         and not any(character.isspace() or ord(character) < 32 for character in slug)
         and "\ufeff" not in slug

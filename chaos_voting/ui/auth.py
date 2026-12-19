@@ -82,6 +82,11 @@ class AuthPanel(ttk.LabelFrame):
         self.bind("<Destroy>", self._on_destroy, add="+")
         self._timer = self.after(_UI_POLL_MS, self._drain_events)
 
+    def set_busy(self, busy: bool) -> None:
+        state = "disabled" if busy else "normal"
+        self.connect_button.configure(state=state)
+        self.client_entry.configure(state=state)
+
     def _connect(self) -> None:
         client_id = self.client_id.get().strip()
         if not client_id:
@@ -93,8 +98,7 @@ class AuthPanel(ttk.LabelFrame):
         self.verification_uri.set("")
         self._stop = Event()
         self._events = Queue()
-        self.connect_button.configure(state="disabled")
-        self.client_entry.configure(state="disabled")
+        self.set_busy(True)
         self.status.set("Requesting Twitch authorization…")
         self._worker = Thread(target=authorize, args=(client_id, self._events, self._stop), daemon=True)
         self._worker.start()
@@ -109,17 +113,14 @@ class AuthPanel(ttk.LabelFrame):
                 uri, code = value
                 self.verification_uri.set(uri)
                 self.status.set(f"Open the address below and enter code: {code}")
-            elif kind == "credentials":
+                continue
+            self.verification_uri.set("")
+            self.set_busy(False)
+            if kind == "credentials":
                 self.credentials, login = value
-                self.verification_uri.set("")
                 self.status.set(f"Authorized as {login}. Automatic renewal enabled.")
-                self.connect_button.configure(state="normal")
-                self.client_entry.configure(state="normal")
             elif kind == "error":
-                self.verification_uri.set("")
                 self.status.set(value)
-                self.connect_button.configure(state="normal")
-                self.client_entry.configure(state="normal")
         if self.credentials is not None and self.credentials.current() is None:
             self._disconnect()
             self.status.set("Twitch authorization lost. Reconnect to Twitch.")

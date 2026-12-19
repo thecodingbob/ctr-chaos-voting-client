@@ -189,7 +189,7 @@ class Session:
         except GameFileError as exc:
             self._wait_for_catalog(str(exc), logging.WARNING)
             return
-        if len(set(catalog)) < 2:
+        if not catalog or all(effect == catalog[0] for effect in catalog):
             self._wait_for_catalog("At least two distinct effects are required", logging.INFO)
             return
         self._next_game_check = None

@@ -2,30 +2,28 @@
 
 import logging
 import tkinter as tk
-from math import ceil
 from pathlib import Path
 from time import monotonic
 from tkinter import filedialog, messagebox, ttk
 
 from chaos_voting.overlay import Overlay
 from chaos_voting.session import SessionSnapshot, SessionState
+from chaos_voting.simulation import Simulation
 from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.ui.auth import AuthPanel
 from chaos_voting.ui.preferences import Preferences, parse_duration, preferences_path
 from chaos_voting.ui.simulation import SimulationPanel
 from chaos_voting.ui.ui_logs import LogPanel
 from chaos_voting.ui.worker import SessionWorker
-from chaos_voting.voting import RoundState
 
 _SESSION_POLL_MS = 100
 
 
-def round_details(snapshot: SessionSnapshot, winner: str | None, now: float) -> str:
+def round_details(snapshot: SessionSnapshot, winner: str | None, remaining: int | None) -> str:
     current = snapshot.round
     lines = []
     if current:
-        if current.state is RoundState.OPEN and current.deadline is not None:
-            remaining = max(0, ceil(current.deadline - now))
+        if remaining is not None:
             lines.append(f"{remaining} s remaining" if remaining else "Closing voting…")
         if current.cancellation_reason:
             lines.append(f"Cancelled — {current.cancellation_reason}")
@@ -63,6 +61,8 @@ class DesktopApp:
         self.overlay_enabled = tk.BooleanVar(root)
         self.overlay_url = tk.StringVar(root)
         self._worker: SessionWorker | None = None
+        self._displayed = (SessionSnapshot(SessionState.STOPPED, self.status.get(), None), None, None)
+        self._start_enabled: bool | None = None
         self._closing = False
 
         content = ttk.Frame(root, padding=16)
@@ -149,9 +149,8 @@ class DesktopApp:
         self.copy_button.grid(row=0, column=2)
 
     def _toggle_overlay(self) -> None:
-        # A temporarily occupied port should not erase the user's preference.
-        self._overlay_requested = self.overlay_enabled.get()
-        if self._overlay_requested:
+        enabled = self.overlay_enabled.get()
+        if enabled:
             try:
                 self.overlay_url.set(self.overlay.start())
             except (OSError, RuntimeError):
@@ -165,6 +164,8 @@ class DesktopApp:
             self.overlay.close()
             self.overlay_url.set("")
             self.copy_button.configure(state="disabled")
+        # Preserve the last successful choice if the port is temporarily unavailable.
+        self._overlay_requested = enabled
 
     def _copy_url(self) -> None:
         self.root.clipboard_clear()
@@ -200,8 +201,14 @@ class DesktopApp:
             self.disconnect_button.grid()
         else:
             self.disconnect_button.grid_remove()
-        self.start_button.configure(text="Start preview" if self.preview else "Start",
-                                    state="normal" if self.simulating or self.auth.credentials else "disabled")
+        self.start_button.configure(text="Start preview" if self.preview else "Start")
+        self._update_start_button()
+
+    def _update_start_button(self) -> None:
+        enabled = self._worker is None and (self.simulating or self.auth.credentials is not None)
+        if self._start_enabled != enabled:
+            self.start_button.configure(state="normal" if enabled else "disabled")
+            self._start_enabled = enabled
 
     def _build_session(self, content: ttk.Frame) -> None:
         session = ttk.LabelFrame(content, text="Session", padding=10)
@@ -232,8 +239,7 @@ class DesktopApp:
         if self.simulating:
             self.simulation.lock(locked)
         else:
-            self.auth.client_entry.configure(state=state)
-            self.auth.connect_button.configure(state=state)
+            self.auth.set_busy(locked)
             self.auth.audience_box.configure(state="disabled" if locked else "readonly")
         if not locked:
             self._mode_changed()
@@ -243,18 +249,23 @@ class DesktopApp:
             self._worker.disconnect.set()
             self.disconnect_button.configure(state="disabled")
 
+    def _read_settings(self) -> tuple[Path | None, float, Simulation | None] | None:
+        try:
+            folder = None if self.preview else self.game_directory.get()
+            directory, duration = validate_settings(folder, self.duration.get())
+            return directory, duration, self.simulation.settings() if self.simulating else None
+        except ValueError as exc:
+            messagebox.showerror("Invalid configuration", str(exc), parent=self.root)
+            return None
+
     def _start(self) -> None:
         credentials = self.auth.credentials
         if self._worker or self._closing or (not self.simulating and credentials is None):
             return
-        try:
-            directory, duration = validate_settings(
-                None if self.preview else self.game_directory.get(), self.duration.get()
-            )
-            simulation = self.simulation.settings() if self.simulating else None
-        except ValueError as exc:
-            messagebox.showerror("Invalid configuration", str(exc), parent=self.root)
+        settings = self._read_settings()
+        if settings is None:
             return
+        directory, duration, simulation = settings
         self._worker = SessionWorker()
         if simulation:
             self._worker.start_simulation(simulation, duration, directory)
@@ -265,38 +276,46 @@ class DesktopApp:
                 audience=VoteAudience(self.auth.audience_box.get()),
             )
         self._lock_settings(True)
-        self.start_button.configure(state="disabled")
+        self._update_start_button()
         self.stop_button.configure(state="normal")
-        self.status.set("Starting session…")
-        self.details.set("")
-        self.overlay.update(*self._worker.read())
+        self._show_session(*self._worker.read())
 
     def _stop(self) -> None:
-        if self._worker:
-            self._worker.stop.set()
-            self.stop_button.configure(state="disabled")
-            self.disconnect_button.configure(state="disabled")
-            self.status.set("Stopping preview…" if self.preview else
-                            "Stopping… Any submitted command may still be consumed later.")
-            self.overlay.update(SessionSnapshot(SessionState.STOPPED, "Stopping session…", None), None)
+        if not self._worker or self._worker.stop.is_set():
+            return
+        self._worker.stop.set()
+        self.stop_button.configure(state="disabled")
+        message = ("Stopping preview…" if self.preview else
+                   "Stopping… Any submitted command may still be consumed later.")
+        self._show_session(SessionSnapshot(SessionState.STOPPED, message, None), None)
 
     def _close(self) -> None:
         self._closing = True
         self._stop()
 
+    def _show_session(self, snapshot: SessionSnapshot, winner: str | None) -> None:
+        remaining = snapshot.round.remaining_seconds(monotonic()) if snapshot.round else None
+        current = snapshot, winner, remaining
+        if current == self._displayed:
+            return
+        previous, old_winner, _ = self._displayed
+        if previous.message != snapshot.message:
+            self.status.set(snapshot.message)
+        if previous.state != snapshot.state and self.simulating:
+            enabled = snapshot.state is SessionState.VOTING
+            self.disconnect_button.configure(state="normal" if enabled else "disabled")
+        if snapshot != previous or winner != old_winner:
+            self.overlay.update(snapshot, winner)
+        self.details.set(round_details(snapshot, winner, remaining))
+        self._displayed = current
+
     def _poll_session(self) -> None:
         if self._worker:
-            if not self.simulating and self.auth.credentials is None and not self._worker.stop.is_set():
+            if self.auth.credentials is None and not self.simulating:
                 self._stop()
             running = self._worker.is_alive()
-            snapshot, winner = self._worker.read()
             if not running or not self._worker.stop.is_set():
-                self.status.set(snapshot.message)
-                self.details.set(round_details(snapshot, winner, monotonic()))
-                self.overlay.update(snapshot, winner)
-                if self.simulating:
-                    can_drop = running and snapshot.state is SessionState.VOTING
-                    self.disconnect_button.configure(state="normal" if can_drop else "disabled")
+                self._show_session(*self._worker.read())
             if not running:
                 self._worker = None
                 self.stop_button.configure(state="disabled")
@@ -307,8 +326,7 @@ class DesktopApp:
                 self._save_preferences()
                 self.root.destroy()
                 return
-            ready = self.simulating or self.auth.credentials is not None
-            self.start_button.configure(state="normal" if ready else "disabled")
+            self._update_start_button()
         self.root.after(_SESSION_POLL_MS, self._poll_session)
 
     def _browse(self) -> None:
@@ -317,13 +335,7 @@ class DesktopApp:
             self.game_directory.set(directory)
 
     def _check_settings(self) -> None:
-        try:
-            validate_settings(None if self.preview else self.game_directory.get(), self.duration.get())
-            if self.simulating:
-                self.simulation.settings()
-        except ValueError as exc:
-            messagebox.showerror("Invalid configuration", str(exc), parent=self.root)
-        else:
+        if self._read_settings() is not None:
             messagebox.showinfo(
                 "Configuration", "Preview settings look valid." if self.preview else
                 "Folder and duration look valid. The effects catalog was not checked.",

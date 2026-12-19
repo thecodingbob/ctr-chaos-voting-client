@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
-from math import isfinite
+from math import ceil, isfinite
 from random import Random
 from time import monotonic
 
@@ -34,6 +34,11 @@ class RoundSnapshot:
     deadline: float | None
     winner: str | None
     cancellation_reason: str | None
+
+    def remaining_seconds(self, now: float) -> int | None:
+        if self.state is not RoundState.OPEN or self.deadline is None:
+            return None
+        return max(0, ceil(self.deadline - now))
 
 
 class VotingRound:

@@ -64,7 +64,7 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
         assert snapshot.state is SessionState.VOTING
         assert snapshot.round.counts == (0, 1, 0)
         choice = snapshot.round.options[1]
-        details = round_details(snapshot, winner, 12.5)
+        details = round_details(snapshot, winner, snapshot.round.remaining_seconds(12.5))
         assert "18 s remaining" in details
         assert f"2. {choice}" in details
         advance.set()
