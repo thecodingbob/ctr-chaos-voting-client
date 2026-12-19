@@ -121,32 +121,30 @@ for the game file protocol.
 With Python 3.15 x64 and Tkinter installed, run `.\scripts\build.ps1` from
 PowerShell. It creates a separate environment under `build`, runs the checks
 and writes `dist\CTREChaosVoting.exe` and its SHA-256 checksum.
-The build uses `__version__` in `chaos_voting/__init__.py` for both Windows versions.
+Local builds use the highest stable `vMAJOR.MINOR.PATCH` Git tag in the current
+commit's history, or `0.0.0` if none exists. Fetch tags with `git fetch --tags`.
 
 Use `.\scripts\build.ps1 -OneDir` for troubleshooting. Keep the entire
 `dist\CTREChaosVoting` folder together in this mode.
 
-### Publish a release
+### Prepare a release
 
-In **Settings → Actions → General → Workflow permissions**, enable
-**Allow GitHub Actions to create and approve pull requests** once.
+Open **Actions → Prepare release → Run workflow** on `main`. Choose **patch**,
+**minor** or **major** and run it once. From `v0.2.0`, these produce `v0.2.1`,
+`v0.3.0` or `v1.0.0` respectively.
 
-1. Open **Actions → Prepare release → Run workflow** on `main`.
-2. Choose **patch**, **minor** or **major** and run the workflow.
-3. Review the PR from `release/vMAJOR.MINOR.PATCH`, approve the CI run if
-   prompted, then merge it.
+GitHub Actions increments the highest stable tag on `main`, tests and builds
+the selected commit, verifies the version and checksum, then tags the commit
+and creates a draft with the executable, checksum and generated release notes.
+The tag exists even while the release is a draft. If pushing a version tag
+manually, choose a commit on `main` that includes this workflow. Older commits
+may run an earlier workflow that publishes immediately.
 
-If PR creation fails after the branch is pushed, rerun **Prepare release**
-with the same increment. It reuses the branch only if the base commit and
-version change still match.
-
-GitHub Actions builds the merged commit, checks the version and checksum,
-then tags it and publishes the executable, checksum and generated release notes.
-To release the current version without incrementing it, push a matching
-`vMAJOR.MINOR.PATCH` tag on a commit in the history of `main`.
+Open **Releases**, edit the draft and select **Publish release** when ready.
 
 If an upload fails, rerun the failed job. It replaces both files in the
-automated draft and verifies the tag before publishing. Published releases
-and manual drafts are left alone.
+automated draft without changing your notes. Published releases
+and manual drafts are left alone. A full rerun reuses the original build's
+version. If no build artifact is available, check the tags and start a new run.
 
 </details>

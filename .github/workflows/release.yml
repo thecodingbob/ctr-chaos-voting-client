@@ -1,32 +1,34 @@
-name: Windows release
+name: Prepare release
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
-  pull_request:
-    branches: [main]
-    types: [closed]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version increment
+        type: choice
+        required: true
+        options: [patch, minor, major]
+
+concurrency: windows-release
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
-    if: >-
-      github.event_name == 'push' ||
-      (github.event.pull_request.merged &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       github.event.pull_request.user.login == 'github-actions[bot]' &&
-        startsWith(github.head_ref, 'release/v'))
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: windows-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       commit: ${{ steps.source.outputs.commit }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Require a commit on main
@@ -44,36 +46,44 @@ jobs:
           architecture: x64
       - name: Create build environment with the selected Python
         run: python -m venv build\venv
-      - name: Lint, test and build
-        run: .\scripts\build.ps1
-      - name: Check executable version against tag
+      - name: Select release tag
         id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $info = (Get-Item dist\CTREChaosVoting.exe).VersionInfo
-          $tag = "v$($info.ProductVersion)"
-          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $info.FileVersion -ne $info.ProductVersion) {
-            throw "Invalid executable version $tag"
-          }
-          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-            if ($env:GITHUB_HEAD_REF -cne "release/$tag") {
-              throw "Release branch does not match $tag"
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif ($env:GITHUB_RUN_ATTEMPT -eq '1') {
+            $version = python scripts/release_version.py --bump $env:BUMP
+            if ($LASTEXITCODE) { throw 'Could not calculate release version' }
+            $tag = "v$version"
+          } else {
+            # Never increment a second time when retrying the same run.
+            $url = "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts"
+            $name = gh api $url --jq '[.artifacts[].name | select(startswith("windows-v"))][0] // empty'
+            if ($LASTEXITCODE -or !$name) {
+              throw 'Original build unavailable. Check existing tags before starting a new run.'
             }
-          } elseif ($env:GITHUB_REF_NAME -cne $tag) {
-            throw "Tag $env:GITHUB_REF_NAME does not match $tag"
+            $tag = $name.Split('-')[1]
           }
           "tag=$tag" >> $env:GITHUB_OUTPUT
+      - name: Lint, test and build
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: .\scripts\build.ps1 -Tag $env:TAG
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         with:
-          name: windows-x64
+          name: windows-${{ steps.version.outputs.tag }}-${{ github.run_attempt }}
           path: |
             dist/CTREChaosVoting.exe
             dist/CTREChaosVoting.exe.sha256
           if-no-files-found: error
 
-  publish:
+  draft:
     needs: build
     runs-on: ubuntu-latest
-    concurrency: release-${{ needs.build.outputs.tag }}
     permissions:
       contents: write
     env:
@@ -82,11 +92,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-x64
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
       - name: Verify checksum
         run: sha256sum --check CTREChaosVoting.exe.sha256
-      - name: Tag the merged release commit
-        if: github.event_name == 'pull_request'
+      - name: Tag the built commit
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -96,7 +107,7 @@ jobs:
             existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
             [[ "$existing" == "$COMMIT" ]] || exit 1
           fi
-      - name: Prepare or resume the draft and publish
+      - name: Prepare or resume the release draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -128,4 +139,4 @@ jobs:
 
           gh release upload "$TAG" --clobber CTREChaosVoting.exe CTREChaosVoting.exe.sha256
           verify_tag
-          gh release edit "$TAG" --draft=false --tag "$TAG" --verify-tag
+          echo "Review the draft for $TAG in [Releases]($GITHUB_SERVER_URL/$GH_REPO/releases) before publishing." >> "$GITHUB_STEP_SUMMARY"
