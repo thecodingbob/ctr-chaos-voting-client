@@ -5,6 +5,11 @@ Viewers vote by typing a number. OBS can show the live results.
 
 ## Run on Windows
 
+On Windows x64, double-click `CTREChaosVoting.exe`. Python is included.
+
+<details>
+<summary>Run from source instead</summary>
+
 Install Python 3.15 with Tkinter. In PowerShell, run these commands once
 from the project folder.
 
@@ -18,6 +23,8 @@ Launch the client from the same folder.
 ```powershell
 .\.venv\Scripts\python.exe -m chaos_voting.ui
 ```
+
+</details>
 
 ## Try a practice round
 
@@ -107,5 +114,14 @@ After setting up the virtual environment, run the following in PowerShell.
 The automated tests run without Twitch, CTR or OBS. Full live verification
 with all three is still pending. See the [Chaos external provider specification](https://github.com/thecodingbob/ctr-native/blob/master/docs/features/CHAOS_EXTERNAL_PROVIDER.md)
 for the game file protocol.
+
+### Build the Windows executable
+
+With Python 3.15 x64 and Tkinter installed, run `.\scripts\build.ps1` from
+PowerShell. It creates a separate environment under `build`, runs the checks
+and writes `dist\CTREChaosVoting.exe` and its SHA-256 checksum.
+
+Use `.\scripts\build.ps1 -OneDir` for troubleshooting. Keep the entire
+`dist\CTREChaosVoting` folder together in this mode.
 
 </details>
