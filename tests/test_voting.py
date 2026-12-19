@@ -2,7 +2,7 @@ from random import Random
 
 import pytest
 
-from chaos_voting.voting import RoundState, VotingRound
+from chaos_voting.voting import RoundResult, RoundState, VotingRound
 
 
 class Clock:
@@ -51,8 +51,45 @@ def test_latest_valid_vote_and_exact_messages(clock: Clock) -> None:
     assert round_.snapshot().counts == (0, 1)
     clock.now = 10
     assert not round_.vote("another", "1")
-    assert round_.close() == round_.snapshot().options[1]
-    assert round_.close() == round_.snapshot().winner
+    result = round_.close()
+    assert result == RoundResult(round_.snapshot().options[1], 1, 1, False)
+    assert result.winner == round_.snapshot().winner
+    assert round_.close() == result
+
+
+def test_snapshot_reuse_and_vote_changes(clock: Clock) -> None:
+    round_ = make_round(clock)
+    prepared = round_.snapshot()
+    round_.open()
+    opened = round_.snapshot()
+    assert prepared.state is RoundState.PREPARED
+    assert opened.state is RoundState.OPEN
+    assert round_.vote("one", "1")
+    first = round_.snapshot()
+    assert round_.vote("one", "1")
+    assert not round_.vote("one", "invalid")
+    assert round_.snapshot() is first
+    assert round_.vote("two", "3")
+    assert round_.vote("one", "2")
+    assert round_.vote("two", "2")
+    assert opened.counts == (0, 0, 0)
+    assert first.counts == (1, 0, 0)
+    assert round_.snapshot().counts == (0, 2, 0)
+    clock.now = 10
+    assert round_.close() == RoundResult(opened.options[1], 2, 2, False)
+    closed = round_.snapshot()
+    assert closed.state is RoundState.CLOSED
+    assert closed.winner == opened.options[1]
+    assert round_.snapshot() is closed
+
+
+def test_tie_for_second_place_does_not_require_random_selection(clock: Clock) -> None:
+    round_ = make_round(clock)
+    round_.open()
+    for viewer, vote in enumerate(("1", "1", "2", "3")):
+        round_.vote(str(viewer), vote)
+    clock.now = 10
+    assert round_.close() == RoundResult(round_.snapshot().options[0], 2, 4, False)
 
 
 def test_ties_and_no_votes_choose_only_eligible_options(clock: Clock) -> None:
@@ -63,8 +100,13 @@ def test_ties_and_no_votes_choose_only_eligible_options(clock: Clock) -> None:
     empty = make_round(clock)
     empty.open()
     clock.now = 10
-    assert tied.close() in tied.snapshot().options[:2]
-    assert empty.close() in empty.snapshot().options
+    result = tied.close()
+    assert result.winner in tied.snapshot().options[:2]
+    assert result == RoundResult(result.winner, 1, 2, True)
+    assert tied.close() == result
+    result = empty.close()
+    assert result.winner in empty.snapshot().options
+    assert result == RoundResult(result.winner, 0, 0, True)
 
 
 def test_close_before_deadline_and_cancellation(clock: Clock) -> None:

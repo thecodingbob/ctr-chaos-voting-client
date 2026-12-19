@@ -1,11 +1,15 @@
 import runpy
+from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from chaos_voting.session import SessionSnapshot, SessionState
+from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.ui.ui import DesktopApp, validate_settings
+from chaos_voting.voting import RoundSnapshot, RoundState
 
 
 @pytest.fixture
@@ -14,6 +18,7 @@ def desktop(tmp_path, monkeypatch):
     app.root = Mock()
     app.overlay = Mock()
     app.auth = Mock()
+    app.auth.audience_box.get.return_value = "VIPs only"
     app.platforms, app.simulation, app.disconnect_button = Mock(), Mock(), Mock()
     app.game_directory = Mock()
     app.game_directory.get.return_value = str(tmp_path)
@@ -22,9 +27,12 @@ def desktop(tmp_path, monkeypatch):
     app.start_button, app.stop_button = Mock(), Mock()
     app.status, app.details = Mock(), Mock()
     app._closing, app._worker = False, None
+    app._displayed = (SessionSnapshot(SessionState.STOPPED, "Stopped", None), None, None)
+    app._start_enabled = None
     app._lock_settings = Mock()
+    app._save_preferences = Mock()
     worker = Mock(stop=Event())
-    worker.read.return_value = (SimpleNamespace(message="Stopped", round=None), None)
+    worker.read.return_value = (app._displayed[0], None)
     worker.is_alive.return_value = True
     monkeypatch.setattr("chaos_voting.ui.ui.SessionWorker", lambda: worker)
     return app, worker
@@ -36,6 +44,7 @@ def test_session_controls_wait_for_worker_before_closing(desktop, expire):
     app._start()
     app._start()
     worker.start.assert_called_once()
+    assert worker.start.call_args.kwargs["audience"] is VoteAudience.VIPS
     app._lock_settings.assert_called_once_with(True)
     if expire:
         app.auth.credentials = None
@@ -48,6 +57,7 @@ def test_session_controls_wait_for_worker_before_closing(desktop, expire):
     worker.is_alive.return_value = False
     app._poll_session()
     app.root.destroy.assert_called_once()
+    app._save_preferences.assert_called_once()
     app.overlay.close.assert_called_once()
     assert app._worker is None
 
@@ -70,6 +80,45 @@ def test_simulation_file_access_is_opt_in(desktop, tmp_path, use_files):
     worker.disconnect.set.assert_called_once()
     app._stop()
     assert worker.stop.is_set()
+
+
+def test_idle_start_button_changes_only_with_authorization(desktop):
+    app, _ = desktop
+    app.auth.credentials = None
+    app._poll_session()
+    app._poll_session()
+    app.start_button.configure.assert_called_once_with(state="disabled")
+    app.auth.credentials = object()
+    app._poll_session()
+    app._poll_session()
+    assert app.start_button.configure.call_count == 2
+    app.start_button.configure.assert_called_with(state="normal")
+
+
+def test_poll_updates_only_changed_session_and_countdown(desktop, monkeypatch):
+    app, worker = desktop
+    current = RoundSnapshot(RoundState.OPEN, ("a", "b"), (0, 0), 20, None, None)
+    snapshot = SessionSnapshot(SessionState.VOTING, "Open", current)
+    worker.read.return_value = (snapshot, None)
+    clock = Mock(return_value=10.1)
+    monkeypatch.setattr("chaos_voting.ui.ui.monotonic", clock)
+    app._start()
+    for _ in range(10):
+        app._poll_session()
+    app.details.set.assert_called_once()
+    assert "10 s remaining" in app.details.set.call_args.args[0]
+    clock.return_value = 11
+    app._poll_session()
+    assert "9 s remaining" in app.details.set.call_args.args[0]
+    app.overlay.update.assert_called_once()
+    worker.read.return_value = (replace(snapshot, round=replace(current, counts=(1, 0))), None)
+    app._poll_session()
+    assert "1. a  —  1 vote" in app.details.set.call_args.args[0]
+    assert app.overlay.update.call_count == 2
+    app.status.set.assert_called_once_with("Open")
+    clock.return_value = 20
+    app._poll_session()
+    assert "Closing voting" in app.details.set.call_args.args[0]
 
 
 def test_package_entry_point(monkeypatch):
@@ -107,11 +156,8 @@ def test_browse_cancel_and_selection(monkeypatch):
     directory.set.assert_called_once_with("selected")
 
 
-def test_check_settings_reports_partial_validation(tmp_path, monkeypatch):
-    app = SimpleNamespace(root=object(), game_directory=Mock(), duration=Mock(),
-                          preview=False, simulating=False)
-    app.game_directory.get.return_value = str(tmp_path)
-    app.duration.get.return_value = "20"
+def test_check_settings_reports_partial_validation(desktop, monkeypatch):
+    app, _ = desktop
     info, error = Mock(), Mock()
     monkeypatch.setattr("chaos_voting.ui.ui.messagebox.showinfo", info)
     monkeypatch.setattr("chaos_voting.ui.ui.messagebox.showerror", error)
@@ -141,4 +187,8 @@ def test_overlay_toggle_is_independent_of_session(monkeypatch):
     app.overlay.start.side_effect = OSError("address in use")
     app._toggle_overlay()
     app.overlay_enabled.set.assert_called_once_with(False)
+    assert app._overlay_requested is False
     error.assert_called_once()
+    app._overlay_requested = True
+    app._toggle_overlay()
+    assert app._overlay_requested is True

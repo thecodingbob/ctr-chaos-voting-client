@@ -1,14 +1,42 @@
 """Contracts for voting platform announcements and vote collection."""
 
+from enum import Enum
 from typing import Protocol
+
+from chaos_voting.voting import RoundResult
+
+
+class PlatformIssue(Enum):
+    """Only these descriptions may be included in public session status."""
+
+    AUTHORIZATION = "Authorization lost. Reconnect your account."
+    TOKEN_CHANGED = "Authorization changed during the request."
+    FORBIDDEN = "Access denied. Check account permissions."
+    REJECTED = "Request rejected. Check the configuration."
+    RATE_LIMIT = "Rate limit reached."
+    UNAVAILABLE = "Service temporarily unavailable."
+    CONNECTION = "Connection interrupted."
+    UNCONFIRMED = "Message delivery unconfirmed."
 
 
 class PlatformError(Exception):
-    """An announcement failed or its delivery could not be determined."""
+    """A platform operation failed or its outcome could not be determined."""
+
+    def __init__(self, message: str, *, issue: PlatformIssue | None = None,
+                 retry_after: int | None = None) -> None:
+        super().__init__(message)
+        self.issue = issue
+        self.retry_after = retry_after
 
 
-class ReceiverError(Exception):
-    """Vote collection was interrupted. The receiver can be reopened."""
+class ReceiverError(PlatformError):
+    """Vote collection was interrupted."""
+
+    @property
+    def retryable(self) -> bool:
+        return self.issue not in (
+            PlatformIssue.AUTHORIZATION, PlatformIssue.FORBIDDEN, PlatformIssue.REJECTED,
+        )
 
 
 class VoteReceiver(Protocol):
@@ -27,4 +55,4 @@ class VotingPlatform(Protocol):
     """Announce rounds and results, raising PlatformError on failure."""
 
     def announce_options(self, options: tuple[str, ...]) -> None: ...
-    def announce_result(self, winner: str) -> None: ...
+    def announce_result(self, result: RoundResult) -> None: ...

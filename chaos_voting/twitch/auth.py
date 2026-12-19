@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 
 logger = logging.getLogger(__name__)
 SCOPES = ("user:read:chat", "user:write:chat")
+VALIDATION_RETRY_SECONDS = 5
+_SLOW_DOWN_SECONDS = 5
 _DEVICE_URL = "https://id.twitch.tv/oauth2/device"
 _TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 _VALIDATE_URL = "https://id.twitch.tv/oauth2/validate"
@@ -59,6 +61,14 @@ def _positive_int(value: object) -> bool:
     return type(value) is int and value > 0
 
 
+def _token_pair(payload: dict | None) -> tuple[str, str]:
+    if (payload is None or not _nonempty(payload.get("access_token"))
+            or not _nonempty(payload.get("refresh_token"))
+            or str(payload.get("token_type", "")).lower() != "bearer"):
+        raise AuthenticationError("Invalid Twitch token response")
+    return payload["access_token"], payload["refresh_token"]
+
+
 class TwitchDeviceAuth:
     """Manage authorization attempts; callers must serialize calls.
 
@@ -76,16 +86,13 @@ class TwitchDeviceAuth:
         self._authorization: DeviceAuthorization | None = None
         self._next_poll = 0.0
         self._interval = 0
-        self._pending_tokens: tuple[str, str] | None = None
-        self._expected_user_id: str | None = None
+        self._pending_tokens: tuple[str, str, str | None] | None = None
         self._attempted_refresh_tokens: set[str] = set()
 
     def start(self) -> DeviceAuthorization:
         if self._pending_tokens is not None:
             raise AuthenticationError("Token validation is in progress; poll before starting again")
         self._authorization = None
-        self._pending_tokens = None
-        self._expected_user_id = None
         payload = self._post(_DEVICE_URL, {"client_id": self._client_id, "scopes": " ".join(SCOPES)})
         if (not all(_nonempty(payload.get(key)) for key in
                     ("device_code", "user_code", "verification_uri"))
@@ -129,7 +136,7 @@ class TwitchDeviceAuth:
                 "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
             }, pending_allowed=True)
         except _SlowDown:
-            self._interval += 5
+            self._interval += _SLOW_DOWN_SECONDS
             self._next_poll = self._clock() + self._interval
             logger.info("Twitch requested slower device authorization polling")
             return None
@@ -139,11 +146,7 @@ class TwitchDeviceAuth:
         if payload is None:
             return None
         self._authorization = None  # Device codes are single-use, even if validation fails.
-        if (not _nonempty(payload.get("access_token"))
-                or not _nonempty(payload.get("refresh_token"))
-                or str(payload.get("token_type", "")).lower() != "bearer"):
-            raise AuthenticationError("Invalid Twitch token response")
-        self._pending_tokens = (payload["access_token"], payload["refresh_token"])
+        self._pending_tokens = (*_token_pair(payload), None)
         return self._validate_pending()
 
     def refresh(self, credentials: TwitchCredentials) -> TwitchCredentials | None:
@@ -169,46 +172,42 @@ class TwitchDeviceAuth:
             raise AuthenticationError(
                 "Twitch token refresh outcome is uncertain; do not retry the old refresh token"
             ) from None
-        if (payload is None or not _nonempty(payload.get("access_token"))
-                or not _nonempty(payload.get("refresh_token"))
-                or str(payload.get("token_type", "")).lower() != "bearer"):
-            raise AuthenticationError("Invalid Twitch refresh response; reauthorization may be required")
-        self._pending_tokens = (payload["access_token"], payload["refresh_token"])
-        self._expected_user_id = credentials.user_id
-        self._interval = 5
+        self._pending_tokens = (*_token_pair(payload), credentials.user_id)
+        self._interval = VALIDATION_RETRY_SECONDS
         logger.info("Twitch token refresh exchanged; validating replacement token")
+        return self._validate_pending()
+
+    def validate(self, credentials: TwitchCredentials) -> TwitchCredentials | None:
+        """Check the current grant. A transient failure leaves only validation pending."""
+        if self._authorization is not None or self._pending_tokens is not None:
+            raise AuthenticationError("A Twitch authorization is already in progress")
+        self._pending_tokens = credentials.access_token, credentials.refresh_token, credentials.user_id
+        self._interval = VALIDATION_RETRY_SECONDS
         return self._validate_pending()
 
     def _validate_pending(self) -> TwitchCredentials | None:
         assert self._pending_tokens is not None
-        token, refresh_token = self._pending_tokens
+        token, refresh_token, expected_user_id = self._pending_tokens
+        self._pending_tokens = None
         try:
             validation = self._request(
                 Request(_VALIDATE_URL, headers={"Authorization": f"OAuth {token}"})
             )
         except _TransientAuthenticationError:
+            self._pending_tokens = token, refresh_token, expected_user_id
             self._next_poll = self._clock() + self._interval
             logger.warning("Twitch token validation temporarily unavailable; will retry")
             return None
-        except AuthenticationError:
-            self._pending_tokens = None
-            self._expected_user_id = None
-            raise
         assert validation is not None
         scopes = validation.get("scopes")
         if (validation.get("client_id") != self._client_id
                 or not _nonempty(validation.get("user_id"))
-                or (self._expected_user_id is not None
-                    and validation.get("user_id") != self._expected_user_id)
+                or (expected_user_id is not None and validation.get("user_id") != expected_user_id)
                 or not _nonempty(validation.get("login"))
                 or not _positive_int(validation.get("expires_in"))
                 or not isinstance(scopes, list) or not all(scope in scopes for scope in SCOPES)):
-            self._pending_tokens = None
-            self._expected_user_id = None
             raise AuthenticationError("Twitch token validation failed or permissions are missing")
-        self._pending_tokens = None
-        self._expected_user_id = None
-        logger.info("Twitch user authorization completed and token validated")
+        logger.info("Twitch token validated")
         return TwitchCredentials(user_id=validation["user_id"], login=validation["login"],
                                  expires_in=validation["expires_in"], access_token=token,
                                  refresh_token=refresh_token)

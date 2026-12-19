@@ -34,7 +34,6 @@ def _valid_slug(slug: str) -> bool:
         return False
     return (
         slug != ""
-        and slug == slug.strip()
         and len(encoded) < 128
         and not any(character.isspace() or ord(character) < 32 for character in slug)
         and "\ufeff" not in slug
@@ -52,14 +51,11 @@ class GameFiles(GameProvider):
         try:
             content = (self._directory / "effects").read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
-            logger.warning("Unable to read the effects catalog")
             raise GameFileError("Cannot read the effects catalog") from exc
         effects = content.splitlines()
         for line, effect in enumerate(effects, 1):
             if not _valid_slug(effect):
-                logger.warning("Effects catalog contains an invalid slug")
                 raise GameFileError(f"Invalid effect slug on line {line} of the effects catalog")
-        logger.debug("Read %d effects from the catalog", len(effects))
         return tuple(effects)
 
     def command_pending(self) -> bool:
@@ -69,7 +65,6 @@ class GameFiles(GameProvider):
         except FileNotFoundError:
             return False
         except OSError as exc:
-            logger.warning("Unable to check the pending command")
             raise GameFileError("Cannot check the pending command") from exc
         return True
 
@@ -86,12 +81,13 @@ class GameFiles(GameProvider):
             raise CommandPendingError("A command is already pending")
         temporary = self._directory / "command.tmp"
         command = self._directory / "command"
-        created = False
+        cleanup_needed = False
         try:
             with temporary.open("x", encoding="utf-8") as stream:
-                created = True
+                cleanup_needed = True
                 stream.write(slug)
             temporary.rename(command)
+            cleanup_needed = False
             logger.info("Command submitted; waiting for the game to consume it")
         except FileExistsError as exc:
             logger.warning("Command submission blocked by an existing file")
@@ -100,7 +96,7 @@ class GameFiles(GameProvider):
             logger.warning("Command submission failed")
             raise GameFileError("Cannot submit the command") from exc
         finally:
-            if created:
+            if cleanup_needed:
                 try:
                     temporary.unlink(missing_ok=True)
                 except OSError:

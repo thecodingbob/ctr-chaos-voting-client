@@ -9,7 +9,11 @@ import pytest
 
 from chaos_voting.clock import Clock
 from chaos_voting.game.files import GameFiles
+from chaos_voting.platform import PlatformIssue
 from chaos_voting.session import Session, SessionState
+from chaos_voting.twitch.access import TwitchAccess
+from chaos_voting.twitch.audience import VoteAudience
+from chaos_voting.twitch.auth import TwitchCredentials
 from chaos_voting.twitch.eventsub import EventSubError, TwitchEventSub
 from chaos_voting.voting import RoundState
 
@@ -35,14 +39,15 @@ class Socket:
         self.closed = True
 
 
-def notification(event_id="event", text="1", user="private-user"):
+def notification(event_id="event", text="1", user="private-user", **fields):
     return message("notification", {"event": {"broadcaster_user_id": "123",
-                   "chatter_user_id": user, "message": {"text": text}}},
+                   "chatter_user_id": user, "message": {"text": text}, **fields}},
                    message_id=event_id, message_timestamp="2026-11-06T10:00:00Z",
                    subscription_type="channel.chat.message")
 
 
-def setup(*messages, response=None, clock=lambda: 0):
+def setup(*messages, response=None, clock=lambda: 0, audience=VoteAudience.EVERYONE,
+          token="secret-token"):
     socket = Socket(WELCOME, *messages)
     events, requests = [], []
 
@@ -50,11 +55,53 @@ def setup(*messages, response=None, clock=lambda: 0):
         requests.append(request)
         return io.BytesIO(json.dumps(response or {"data": [{"status": "enabled"}]}).encode())
 
-    receiver = TwitchEventSub("client", "secret-token", "123", on_connection=events.append,
+    receiver = TwitchEventSub("client", token, "123", on_connection=events.append,
+                              audience=audience,
                               on_message=lambda user, text, event_id, timestamp:
                               events.append((user, text, event_id, timestamp)),
                               connector=lambda *args, **kwargs: socket, opener=subscribe, clock=clock)
     return receiver, socket, events, requests
+
+
+def test_reconnect_uses_rotated_access_and_revocation_invalidates_it():
+    access = TwitchAccess(TwitchCredentials("123", "login", 60, "old", "first"), 0, clock=lambda: 0)
+    revoked = message("revocation", {"subscription": {"status": "authorization_revoked"}})
+    receiver, _, events, requests = setup(WELCOME, revoked, token=access)
+    receiver.open()
+    access.update(TwitchCredentials("123", "login", 60, "new", "second"), 0)
+    receiver.close()
+    receiver.open()
+    assert [r.get_header("Authorization") for r in requests] == ["Bearer old", "Bearer new"]
+    with pytest.raises(EventSubError):
+        receiver.receive()
+    assert access.current() is None
+    assert events == [True, False, True, False]
+
+
+@pytest.mark.parametrize(("audience", "accepted"), [
+    (VoteAudience.SUBSCRIBERS, ["subscriber", "founder", "both"]),
+    (VoteAudience.VIPS, ["vip", "both"]),
+    (VoteAudience.SUBSCRIBERS_OR_VIPS, ["subscriber", "founder", "vip", "both"]),
+])
+def test_badges_checked_for_each_message_from_same_user(audience, accepted):
+    messages = [
+        notification(name, badges=[{"set_id": name, "id": "1"}])
+        for name in ("subscriber", "founder", "vip", "moderator", "broadcaster", "sub-gifter")
+    ]
+    messages.extend([
+        notification("missing"),
+        notification("empty", badges=[], source_badges=[{"set_id": "subscriber"}]),
+        notification("invalid", badges={"set_id": "vip"}),
+        notification("bad-entry", badges=[None, {}, {"set_id": []}]),
+        notification("both", badges=[{"set_id": "vip"}, {"set_id": "subscriber"}]),
+    ])
+    receiver, _, events, _ = setup(*messages, audience=audience)
+    receiver.open()
+    for _ in messages:
+        assert receiver.receive()
+    assert events[0] is True
+    assert [event[2] for event in events[1:]] == accepted
+    receiver.close()
 
 
 def test_subscribe_receive_and_disconnect(caplog):
@@ -108,6 +155,52 @@ def test_disconnect_callback_failure_is_reported_and_socket_closed():
     assert socket.closed
 
 
+@pytest.mark.parametrize("frame", [message("session_keepalive"), notification()])
+def test_queued_frame_at_keepalive_boundary_resets_deadline(frame):
+    now = [0.0]
+    receiver, socket, events, _ = setup(clock=lambda: now[0])
+    receiver.open()
+    for delay in (10, 10.1, 10.05):
+        now[0] += delay
+        socket.messages.append(frame)
+        assert receiver.receive()
+        assert not receiver.receive()
+    assert False not in events
+    assert not socket.closed
+
+
+def test_receive_crossing_deadline_waits_for_delayed_keepalive():
+    now = [0.0]
+    receiver, socket, events, _ = setup(clock=lambda: now[0])
+    receiver.open()
+    now[0] = 9.5
+    waits = []
+
+    def delayed_frame(*, timeout):
+        waits.append(timeout)
+        if len(waits) == 1:
+            now[0] += timeout
+            raise TimeoutError
+        now[0] += 0.3
+        return message("session_keepalive")
+
+    socket.recv = delayed_frame
+    assert receiver.receive(timeout=1)
+    assert waits == [0.5, 2.0]
+    assert events == [True]
+
+
+def test_keepalive_grace_is_bounded_even_with_queued_frames():
+    now = [0.0]
+    receiver, socket, events, _ = setup(notification(), clock=lambda: now[0])
+    receiver.open()
+    now[0] = 12.1
+    with pytest.raises(EventSubError, match="keepalive timed out"):
+        receiver.receive()
+    assert events == [True, False]
+    assert socket.closed
+
+
 def test_keepalive_timeout_disconnects():
     now = [0]
     receiver, _, events, _ = setup(message("session_keepalive"), clock=lambda: now[0])
@@ -122,18 +215,30 @@ def test_keepalive_timeout_disconnects():
     assert events == [True, False]
 
 
-def test_subscription_failure_does_not_report_connected():
+@pytest.mark.parametrize(("code", "issue", "retryable"), [
+    (400, PlatformIssue.REJECTED, False),
+    (401, PlatformIssue.AUTHORIZATION, False),
+    (403, PlatformIssue.FORBIDDEN, False),
+    (429, PlatformIssue.RATE_LIMIT, True),
+    (503, PlatformIssue.UNAVAILABLE, True),
+])
+def test_subscription_failure_does_not_report_connected(code, issue, retryable, monkeypatch):
+    monkeypatch.setattr("chaos_voting.twitch.errors.time", lambda: 100.25)
     socket = Socket(WELCOME)
     events = []
 
     def fail(*args, **kwargs):
-        raise HTTPError("url", 403, "secret", {}, None)
+        raise HTTPError("url", code, "secret", {"Ratelimit-Reset": "142"}, None)
 
     receiver = TwitchEventSub("client", "token", "123", on_connection=events.append,
                               on_message=lambda *_: None, connector=lambda *a, **k: socket,
                               opener=fail)
-    with pytest.raises(EventSubError):
+    with pytest.raises(EventSubError) as error:
         receiver.open()
+    assert error.value.issue is issue
+    assert error.value.retryable is retryable
+    assert error.value.retry_after == (42 if code == 429 else None)
+    assert "secret" not in str(error.value)
     assert events == []
     assert socket.closed
 

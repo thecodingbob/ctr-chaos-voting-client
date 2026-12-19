@@ -48,32 +48,28 @@ class SessionRunner:
                 return
             connected = False
             try:
-                self._session.start()
+                self._session.start(stop_requested=stop.is_set)
                 self._publish()
                 while not stop.is_set():
-                    if not connected:
-                        try:
-                            self._connect()
-                        except ReceiverError:
-                            logger.warning("Vote receiver connection failed; waiting to retry")
-                            self._publish()
-                            stop.wait(self._reconnect_interval)
-                            continue
-                        connected = True
-                    if stop.is_set():
-                        break
                     try:
+                        if not connected:
+                            self._connect()
+                            connected = True
+                        if stop.is_set():
+                            break
                         self._tick(stop)
-                    except ReceiverError:
+                    except ReceiverError as error:
                         connected = False
-                        if self._session.snapshot().state is SessionState.ERROR:
+                        delay = error.retry_after or self._reconnect_interval
+                        self._session.receiver_failed(error, delay)
+                        if self._session.state is SessionState.ERROR:
                             logger.error("Session failed; stopping runner")
                             break
-                        logger.warning("Vote receiver interrupted; waiting to reconnect")
+                        logger.warning("Vote receiver interrupted. Retrying in %g seconds", delay)
                         self._publish()
-                        stop.wait(self._reconnect_interval)
+                        stop.wait(delay)
                         continue
-                    if self._session.snapshot().state is SessionState.ERROR:
+                    if self._session.state is SessionState.ERROR:
                         logger.error("Session failed; stopping runner")
                         break
                     if not stop.is_set():
@@ -81,7 +77,7 @@ class SessionRunner:
                         stop.wait(self._tick_interval)
             finally:
                 try:
-                    if self._session.snapshot().state is not SessionState.ERROR:
+                    if self._session.state is not SessionState.ERROR:
                         self._session.stop()
                     self._publish()
                 finally:

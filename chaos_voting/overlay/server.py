@@ -5,7 +5,6 @@ import json
 import logging
 from concurrent.futures import Future
 from http import HTTPStatus
-from math import ceil
 from pathlib import Path
 from threading import Thread
 from time import monotonic
@@ -47,8 +46,7 @@ def public_state(snapshot: SessionSnapshot, winner: str | None, now: float) -> d
     if current.state is RoundState.CANCELLED:
         state["message"] = f"Vote cancelled. {snapshot.message}"
         return state
-    if current.state is RoundState.OPEN and current.deadline is not None:
-        state["seconds"] = max(0, ceil(current.deadline - now))
+    state["seconds"] = current.remaining_seconds(now)
     state["options"] = [
         {"number": number, "name": option, "votes": count}
         for number, (option, count) in enumerate(zip(current.options, current.counts), 1)

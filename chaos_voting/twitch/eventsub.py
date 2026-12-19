@@ -17,7 +17,10 @@ from urllib.request import Request, urlopen
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
-from chaos_voting.platform import ReceiverError
+from chaos_voting.platform import PlatformIssue, ReceiverError
+from chaos_voting.twitch.access import TwitchAccess
+from chaos_voting.twitch.audience import VoteAudience
+from chaos_voting.twitch.errors import classify_http_error
 
 logger = logging.getLogger(__name__)
 _socket_logger = logging.getLogger("chaos_voting.twitch.eventsub.websocket")
@@ -27,6 +30,7 @@ _socket_logger.setLevel(logging.CRITICAL + 1)
 _URL = "wss://eventsub.wss.twitch.tv/ws"
 _SUBSCRIPTIONS_URL = "https://api.twitch.tv/helix/eventsub/subscriptions"
 _WELCOME_TIMEOUT = 10
+_KEEPALIVE_GRACE_SECONDS = 2.0
 _SUBSCRIPTION_TYPE = "channel.chat.message"
 
 
@@ -42,9 +46,10 @@ class TwitchEventSub:
     """
 
     def __init__(
-        self, client_id: str, access_token: str, user_id: str, *,
+        self, client_id: str, access_token: str | TwitchAccess, user_id: str, *,
         on_connection: Callable[[bool], None],
         on_message: Callable[[str, str, str, datetime], object],
+        audience: VoteAudience = VoteAudience.EVERYONE,
         connector: Callable = connect, opener: Callable = urlopen,
         clock: Callable[[], float] = monotonic,
     ) -> None:
@@ -55,6 +60,7 @@ class TwitchEventSub:
         self._user_id = user_id
         self._on_connection = on_connection
         self._on_message = on_message
+        self._audience = audience
         self._connector = connector
         self._opener = opener
         self._clock = clock
@@ -88,39 +94,63 @@ class TwitchEventSub:
                 self._on_connection(True)
             except Exception:  # noqa: BLE001 - callbacks are an external boundary
                 raise EventSubError("EventSub connection callback failed") from None
-            logger.info("Twitch EventSub chat subscription connected")
-        except (EventSubError, OSError, WebSocketException, ValueError):
+            logger.info("Twitch EventSub chat subscription connected (keepalive %ds)", keepalive)
+        except EventSubError:
+            self.close()
+            raise
+        except (OSError, WebSocketException, ValueError):
             self.close()
             logger.warning("Could not establish Twitch EventSub chat subscription")
-            raise EventSubError("Could not establish Twitch EventSub chat subscription") from None
+            raise EventSubError("Could not connect to Twitch", issue=PlatformIssue.CONNECTION) from None
 
     def receive(self, timeout: float = 0) -> bool:
         """Process one message; return False when no message is available.
 
         Call repeatedly until False before advancing the session. A connection
-        error closes the socket and notifies the caller before raising.
+        error closes the socket and notifies the caller before raising. At the
+        keepalive boundary, even a nonblocking poll may wait for the grace period
+        so the session cannot finalize a vote while connectivity is uncertain.
         """
         if not self._connected or self._socket is None:
             raise EventSubError("EventSub is not connected")
         if timeout < 0:
             raise ValueError("Timeout must be non-negative")
-        remaining = self._deadline - self._clock()
-        if remaining <= 0:
-            self._disconnect("Twitch EventSub keepalive timed out")
         try:
-            raw = self._socket.recv(timeout=min(timeout, remaining))
-        except TimeoutError:
-            if self._clock() >= self._deadline:
-                self._disconnect("Twitch EventSub keepalive timed out")
-            return False
+            raw = self._read_frame(timeout)
         except (OSError, WebSocketException):
             self._disconnect("Twitch EventSub connection lost")
+        if raw is None:
+            return False
         try:
             message = self._decode(raw)
             self._handle(message)
         except EventSubError:
-            self._disconnect("Twitch EventSub message collection interrupted")
+            self.close()
+            raise
         return True
+
+    def _read_frame(self, timeout: float) -> str | bytes | None:
+        remaining = self._deadline - self._clock()
+        if remaining > 0:
+            try:
+                return self._socket.recv(timeout=min(timeout, remaining))
+            except TimeoutError:
+                remaining = self._deadline - self._clock()
+                if remaining > 0:
+                    return None
+
+        # Twitch may send the keepalive at the boundary. Drain a queued frame
+        # or allow a little delivery jitter, without extending the voting window.
+        grace = _KEEPALIVE_GRACE_SECONDS + remaining
+        if grace > 0:
+            try:
+                return self._socket.recv(timeout=grace)
+            except TimeoutError:
+                pass
+        self._disconnect(
+            f"Twitch EventSub keepalive timed out ({self._keepalive}s interval "
+            f"+ {_KEEPALIVE_GRACE_SECONDS:g}s grace)"
+        )
 
     def close(self) -> None:
         socket, self._socket = self._socket, None
@@ -153,15 +183,22 @@ class TwitchEventSub:
                            "condition": {"broadcaster_user_id": self._user_id,
                                          "user_id": self._user_id},
                            "transport": {"method": "websocket", "session_id": session_id}})
+        token = self._token.current() if isinstance(self._token, TwitchAccess) else self._token
+        if not token:
+            raise EventSubError("Twitch authorization unavailable", issue=PlatformIssue.AUTHORIZATION)
         request = Request(_SUBSCRIPTIONS_URL, data=body.encode("utf-8"), method="POST", headers={
-            "Authorization": f"Bearer {self._token}", "Client-Id": self._client_id,
+            "Authorization": f"Bearer {token}", "Client-Id": self._client_id,
             "Content-Type": "application/json",
         })
         try:
             with self._opener(request, timeout=10) as response:
                 result = json.load(response)
-        except (HTTPError, URLError, OSError, HTTPException, ValueError, UnicodeError):
-            raise EventSubError("Twitch EventSub subscription request failed") from None
+        except HTTPError as exc:
+            issue, delay = classify_http_error(exc, self._token, token)
+            logger.warning("Twitch EventSub subscription failed with HTTP status %d", exc.code)
+            raise EventSubError("Twitch subscription failed", issue=issue, retry_after=delay) from None
+        except (URLError, OSError, HTTPException, ValueError, UnicodeError):
+            raise EventSubError("Twitch subscription failed", issue=PlatformIssue.CONNECTION) from None
         if not isinstance(result, dict) or not isinstance(result.get("data"), list):
             raise EventSubError("Invalid Twitch EventSub subscription response")
         data = result["data"]
@@ -186,7 +223,16 @@ class TwitchEventSub:
             self._deadline = self._clock() + self._keepalive
         if kind == "session_keepalive":
             return
-        if kind in ("session_reconnect", "revocation"):
+        if kind == "revocation":
+            subscription = payload.get("subscription")
+            if isinstance(subscription, dict) and subscription.get("status") in (
+                "authorization_revoked", "user_removed"
+            ):
+                if isinstance(self._token, TwitchAccess):
+                    self._token.invalidate()
+                raise EventSubError("Twitch access revoked", issue=PlatformIssue.AUTHORIZATION)
+            raise EventSubError("EventSub subscription revoked", issue=PlatformIssue.REJECTED)
+        if kind == "session_reconnect":
             raise EventSubError("EventSub subscription interrupted")
         if kind != "notification" or metadata.get("subscription_type") != _SUBSCRIPTION_TYPE:
             raise EventSubError("Unexpected EventSub message")
@@ -206,6 +252,8 @@ class TwitchEventSub:
                 raise ValueError("Missing timestamp timezone")
         except ValueError:
             raise EventSubError("Invalid EventSub notification timestamp") from None
+        if not self._audience.allows(event.get("badges")):
+            return
         try:
             self._on_message(user_id, text, event_id, sent_at)
         except Exception:  # noqa: BLE001 - callbacks are an external boundary

@@ -5,11 +5,15 @@ from unittest.mock import Mock
 
 from chaos_voting.runner import SessionRunner
 from chaos_voting.session import Session, SessionState
+from chaos_voting.twitch.access import TwitchAccess
+from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.twitch.auth import TwitchCredentials
 from chaos_voting.ui.ui import round_details
 from chaos_voting.ui.worker import SessionWorker
+from chaos_voting.voting import RoundResult
 
-CREDENTIALS = TwitchCredentials("id", "login", 60, "access", "refresh")
+CREDENTIALS = TwitchAccess(TwitchCredentials("id", "login", 60, "access", "refresh"), 0,
+                           clock=lambda: 0)
 
 
 def test_worker_round_to_pending_command(tmp_path, monkeypatch):
@@ -24,7 +28,9 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
     class Receiver:
         calls = 0
 
-        def __init__(self, *args, on_connection, on_message):
+        def __init__(self, *args, audience, on_connection, on_message):
+            assert args[1] is CREDENTIALS
+            assert audience is VoteAudience.SUBSCRIBERS
             self.open = lambda: on_connection(True)
             self.vote = on_message
 
@@ -44,18 +50,21 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr("chaos_voting.ui.worker.TwitchPlatform", Mock(return_value=chat))
+    platform = Mock(return_value=chat)
+    monkeypatch.setattr("chaos_voting.ui.worker.TwitchPlatform", platform)
     monkeypatch.setattr("chaos_voting.ui.worker.Session", partial(Session, clock=clock))
     monkeypatch.setattr("chaos_voting.ui.worker.TwitchEventSub", Receiver)
     monkeypatch.setattr("chaos_voting.ui.worker.SessionRunner", partial(SessionRunner, tick_interval=0.001))
-    worker.start(tmp_path, 20, "client", CREDENTIALS)
+    worker.start(tmp_path, 20, "client", CREDENTIALS, audience=VoteAudience.SUBSCRIBERS)
     try:
         assert voted.wait(5)
+        assert platform.call_args.kwargs["audience"] is VoteAudience.SUBSCRIBERS
+        assert platform.call_args.args[1] is CREDENTIALS
         snapshot, winner = worker.read()
         assert snapshot.state is SessionState.VOTING
         assert snapshot.round.counts == (0, 1, 0)
         choice = snapshot.round.options[1]
-        details = round_details(snapshot, winner, 12.5)
+        details = round_details(snapshot, winner, snapshot.round.remaining_seconds(12.5))
         assert "18 s remaining" in details
         assert f"2. {choice}" in details
         advance.set()
@@ -63,7 +72,7 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
         snapshot, winner = worker.read()
         assert snapshot.state is SessionState.WAITING_COMMAND
         assert winner == choice
-        chat.announce_result.assert_called_once_with(choice)
+        chat.announce_result.assert_called_once_with(RoundResult(choice, 1, 1, False))
     finally:
         worker.stop.set()
         advance.set()

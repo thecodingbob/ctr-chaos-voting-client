@@ -1,11 +1,13 @@
+import logging
 import random
 from datetime import UTC, datetime, timedelta, timezone
+from unittest.mock import Mock
 
 import pytest
 
 from chaos_voting.clock import Clock
-from chaos_voting.game.files import GameFileError
-from chaos_voting.platform import PlatformError
+from chaos_voting.game.files import GameFileError, GameFiles
+from chaos_voting.platform import PlatformError, PlatformIssue
 from chaos_voting.session import Session, SessionState
 from chaos_voting.voting import RoundState
 
@@ -39,8 +41,8 @@ class Platform:
     def announce_options(self, options):
         self.options.append(options)
 
-    def announce_result(self, winner):
-        self.results.append(winner)
+    def announce_result(self, result):
+        self.results.append(result.winner)
         if self.fail_result:
             raise PlatformError("ambiguous failure")
 
@@ -67,6 +69,7 @@ def setup_session():
 
 def test_complete_cycle_waits_for_consumption():
     session, game, platform, now = setup_session()
+    game.effects = ["moon-gravity", "giant-karts", "random-weapons"]
     session.tick()
     assert session.vote("user", "1")
     now[0] = 10
@@ -77,8 +80,82 @@ def test_complete_cycle_waits_for_consumption():
     assert session.snapshot().state is SessionState.WAITING_COMMAND
     assert len(platform.options) == 1
     game.pending = False
+    now[0] += 0.25
     session.tick()
     assert len(platform.options) == 2
+
+
+def test_unavailable_catalog_retries_once_per_second_and_logs_changes(tmp_path, caplog):
+    now = [0.0]
+    game = Mock(wraps=GameFiles(tmp_path))
+    session = Session(game, Platform(), 10, clock=FakeClock(now))
+    session.connection_changed(True)
+    session.start()
+    caplog.set_level(logging.INFO, logger="chaos_voting")
+    caplog.clear()
+    for tick in range(600):
+        now[0] = tick / 10
+        session.tick()
+    assert game.command_pending.call_count == game.read_effects.call_count == 60
+    assert len(caplog.records) == 1
+    assert "Cannot read the effects catalog" in caplog.text
+
+    effects = tmp_path / "effects"
+    effects.write_text("invalid slug")
+    for second in (60, 61):
+        now[0] = second
+        session.tick()
+    assert caplog.text.count("Invalid effect slug") == 1
+    effects.write_text("one")
+    for second in (62, 63):
+        now[0] = second
+        session.tick()
+    assert caplog.text.count("At least two distinct effects") == 1
+    effects.write_text("one\ntwo")
+    now[0] = 64
+    session.tick()
+    assert session.state is SessionState.VOTING
+    now[0] = 74
+    session.tick()
+    session.tick()
+    assert caplog.text.count("Command submitted") == 1
+    assert session.state is SessionState.WAITING_COMMAND
+
+
+def test_pending_command_polls_independently_of_runner_ticks(caplog):
+    session, game, platform, now = setup_session()
+    game.pending = True
+    game.command_pending = Mock(wraps=game.command_pending)
+    game.read_effects = Mock(wraps=game.read_effects)
+    with caplog.at_level(logging.INFO, logger="chaos_voting.session"):
+        for tick in range(200):
+            now[0] = tick / 200
+            session.tick()
+    assert game.command_pending.call_count == 4
+    game.read_effects.assert_not_called()
+    assert caplog.text.count("consume the pending command") == 1
+    game.pending = False
+    now[0] = 1
+    session.tick()
+    game.read_effects.assert_called_once()
+    assert len(platform.options) == 1
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_game_check_is_immediate_after_restart_or_reconnection(restart):
+    session, game, platform, _ = setup_session()
+    game.error = True
+    session.tick()
+    assert session.state is SessionState.WAITING_CATALOG
+    if restart:
+        session.stop()
+        session.start()
+    else:
+        session.connection_changed(False)
+        session.connection_changed(True)
+    game.error = False
+    session.tick()
+    assert len(platform.options) == 1
 
 
 def test_pending_at_start_and_stop_preserves_command():
@@ -133,15 +210,17 @@ def test_catalog_failure_during_vote_does_not_block_submission():
 
 
 def test_catalog_retry_and_two_options():
-    session, game, platform, _ = setup_session()
+    session, game, platform, now = setup_session()
     game.error = True
     session.tick()
     assert session.snapshot().state is SessionState.WAITING_CATALOG
     game.error = False
     game.effects = ["one"]
+    now[0] += 1
     session.tick()
     assert not platform.options
     game.effects.append("two")
+    now[0] += 1
     session.tick()
     assert len(platform.options[0]) == 2
     assert not session.vote("user", "3")
@@ -156,6 +235,23 @@ def test_ambiguous_result_failure_is_not_retried():
     session.tick()
     assert session.snapshot().state is SessionState.ERROR
     assert len(platform.results) == 1
+    assert not game.submissions
+
+
+def test_result_rate_limit_reports_safe_delay_and_stops():
+    session, game, platform, now = setup_session()
+    session.tick()
+
+    def fail(result):
+        raise PlatformError("private", issue=PlatformIssue.RATE_LIMIT, retry_after=36)
+
+    platform.announce_result = fail
+    now[0] = 10
+    session.tick()
+    assert session.state is SessionState.ERROR
+    assert "Rate limit" in session.snapshot().message
+    assert "36 seconds" in session.snapshot().message
+    assert "private" not in session.snapshot().message
     assert not game.submissions
 
 
@@ -192,6 +288,53 @@ def test_event_requires_timezone_and_respects_monotonic_deadline():
         session.vote_event("user", "1", "id", opened.replace(tzinfo=None))
     now[0] = 10
     assert not session.vote_event("user", "1", "id", opened)
+
+
+def test_session_snapshot_tracks_changes_without_rebuilding_unchanged_rounds():
+    session, game, _, now = setup_session()
+    game.error = True
+    session.tick()
+    unavailable = session.snapshot()
+    game.error = False
+    game.effects = ["one"]
+    now[0] += 1
+    session.tick()
+    assert session.snapshot().state == unavailable.state
+    assert session.snapshot().message != unavailable.message
+    game.effects.append("two")
+    now[0] += 1
+    session.tick()
+    opened = session.snapshot()
+    session.tick()
+    assert session.snapshot() is opened
+    assert session.vote("user", "1")
+    voted = session.snapshot()
+    assert voted.round.counts == (1, 0)
+    assert opened.round.counts == (0, 0)
+    session.connection_changed(False)
+    assert session.snapshot().round.state is RoundState.CANCELLED
+    assert voted.round.state is RoundState.OPEN
+    session.stop()
+    session.start()
+    assert session.snapshot().round is None
+
+
+def test_only_accepted_votes_consume_deduplication_capacity(monkeypatch):
+    monkeypatch.setattr("chaos_voting.session._MAX_ROUND_MESSAGE_IDS", 2)
+    session, game, _, now = setup_session()
+    game.effects = ["one", "two"]
+    session.tick()
+    timestamp = datetime(2026, 11, 6, 10, tzinfo=UTC)
+    for i, message in enumerate(("hello", "3", " 1", "01")):
+        assert not session.vote_event("user", message, str(i), timestamp)
+    assert session.vote_event("user", "1", "first", timestamp)
+    assert session.vote_event("user", "2", "second", timestamp)
+    assert not session.vote_event("user", "1", "first", timestamp)
+    assert not session.vote_event("user", "hello", "extra", timestamp)
+    assert session.snapshot().round.counts == (0, 1)
+    now[0] = 10
+    session.tick()
+    assert game.submissions == [session.snapshot().round.options[1]]
 
 
 def test_deduplication_capacity_cancels_round(monkeypatch):

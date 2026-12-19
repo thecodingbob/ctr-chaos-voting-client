@@ -2,8 +2,8 @@
 
 ## Project and references
 
-- This is a Windows desktop client for Twitch chat voting on CTR Native Expanded
-  Chaos effects. The implementation is still in progress; see `README.md` for
+- This is a Windows desktop client for Twitch chat voting on Chaos effects in
+  Crash Team Racing Expanded. The implementation is still in progress. See `README.md` for
   current scope and `docs/CLIENT_PLAN.md` for requirements and the roadmap.
 - The authoritative game file protocol is
   https://github.com/thecodingbob/ctr-native/blob/master/docs/features/CHAOS_EXTERNAL_PROVIDER.md.
