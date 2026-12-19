@@ -9,6 +9,7 @@ import pytest
 
 from chaos_voting.clock import Clock
 from chaos_voting.game.files import GameFiles
+from chaos_voting.platform import PlatformIssue
 from chaos_voting.session import Session, SessionState
 from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
@@ -214,18 +215,30 @@ def test_keepalive_timeout_disconnects():
     assert events == [True, False]
 
 
-def test_subscription_failure_does_not_report_connected():
+@pytest.mark.parametrize(("code", "issue", "retryable"), [
+    (400, PlatformIssue.REJECTED, False),
+    (401, PlatformIssue.AUTHORIZATION, False),
+    (403, PlatformIssue.FORBIDDEN, False),
+    (429, PlatformIssue.RATE_LIMIT, True),
+    (503, PlatformIssue.UNAVAILABLE, True),
+])
+def test_subscription_failure_does_not_report_connected(code, issue, retryable, monkeypatch):
+    monkeypatch.setattr("chaos_voting.twitch.errors.time", lambda: 100.25)
     socket = Socket(WELCOME)
     events = []
 
     def fail(*args, **kwargs):
-        raise HTTPError("url", 403, "secret", {}, None)
+        raise HTTPError("url", code, "secret", {"Ratelimit-Reset": "142"}, None)
 
     receiver = TwitchEventSub("client", "token", "123", on_connection=events.append,
                               on_message=lambda *_: None, connector=lambda *a, **k: socket,
                               opener=fail)
-    with pytest.raises(EventSubError):
+    with pytest.raises(EventSubError) as error:
         receiver.open()
+    assert error.value.issue is issue
+    assert error.value.retryable is retryable
+    assert error.value.retry_after == (42 if code == 429 else None)
+    assert "secret" not in str(error.value)
     assert events == []
     assert socket.closed
 

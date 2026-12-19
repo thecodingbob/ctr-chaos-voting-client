@@ -5,7 +5,7 @@ of every loss of message collection, even if it reconnects between ticks.
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum, auto
@@ -14,7 +14,7 @@ from random import Random
 
 from chaos_voting.clock import Clock
 from chaos_voting.game.files import GameFileError, GameProvider
-from chaos_voting.platform import PlatformError, VotingPlatform
+from chaos_voting.platform import PlatformError, ReceiverError, VotingPlatform
 from chaos_voting.voting import RoundSnapshot, VotingRound
 
 logger = logging.getLogger(__name__)
@@ -77,20 +77,27 @@ class Session:
             self._snapshot = SessionSnapshot(self._state, self._message, current)
         return self._snapshot
 
-    def start(self) -> None:
+    def start(self, *, stop_requested: Callable[[], bool] = lambda: False) -> None:
+        """Check the caller's stop signal between blocking operations."""
         if self._state not in (SessionState.STOPPED, SessionState.ERROR):
             return
+        self._stop_requested = stop_requested
         self._round = None
         self._state = SessionState.WAITING_CONNECTION
         self._message = "Waiting for the voting platform"
         logger.info("Session started")
 
-    def stop(self) -> None:
+    def stop(self, *, result_announced: bool = False) -> None:
+        if self._state is SessionState.STOPPED:
+            return
         if self._round is not None and self._round.cancellable:
             self._round.cancel("Session stopped")
         self._state = SessionState.STOPPED
-        self._message = "Session stopped; any submitted command may still be consumed later"
-        logger.info("Session stopped; any submitted command may still be consumed later")
+        self._message = (
+            "Session stopped. Result announced, no command submitted."
+            if result_announced else "Session stopped; any submitted command may still be consumed later"
+        )
+        logger.info("%s", self._message)
 
     def connection_changed(self, connected: bool) -> None:
         if connected != self._connected:
@@ -102,6 +109,15 @@ class Session:
                 logger.warning("Voting round cancelled because the platform disconnected")
             self._state = SessionState.WAITING_CONNECTION
             self._message = "Voting platform disconnected; waiting for reconnection"
+
+    def receiver_failed(self, error: ReceiverError, delay: float) -> None:
+        """Report a receiver failure after the interruption has been recorded."""
+        if self._state is SessionState.ERROR or error.issue is None:
+            return
+        if not error.retryable:
+            self._fail(error.issue.value)
+        else:
+            self._message = f"{error.issue.value} Retrying in {delay:g} seconds."
 
     def vote(self, user_id: str, message: str) -> bool:
         return bool(self._state is SessionState.VOTING and self._round
@@ -133,13 +149,16 @@ class Session:
         return True
 
     def tick(self) -> None:
-        if not self._connected and self._state not in (SessionState.STOPPED, SessionState.ERROR):
+        if self._state in (SessionState.STOPPED, SessionState.ERROR):
+            return
+        if self._stop_requested():
+            self.stop()
+            return
+        if not self._connected:
             self._state = SessionState.WAITING_CONNECTION
             self._message = "Waiting for the voting platform"
             return
         match self._state:
-            case SessionState.STOPPED | SessionState.ERROR:
-                return
             case SessionState.VOTING:
                 assert self._round is not None
                 if self._round.expired:
@@ -170,16 +189,20 @@ class Session:
             self._state = SessionState.WAITING_CATALOG
             self._message = "At least two distinct effects are required"
             return
-        self._start_round(catalog)
+        if not self._stop_requested():
+            self._start_round(catalog)
 
     def _start_round(self, catalog: Sequence[str]) -> None:
         self._round = VotingRound(catalog, self._duration, clock=self._clock.monotonic,
                                   random=self._random)
         try:
             self._platform.announce_options(self._round.options)
-        except PlatformError:
+        except PlatformError as error:
             self._round.cancel("Could not announce options")
-            self._fail("Could not announce options; session stopped")
+            self._announcement_failed("options", error)
+            return
+        if self._stop_requested():
+            self.stop()
             return
         opened_at = self._clock.utc_now()
         if opened_at.tzinfo is None or opened_at.utcoffset() is None:
@@ -198,10 +221,13 @@ class Session:
         result = self._round.close()
         try:
             self._platform.announce_result(result)
-        except PlatformError:
-            self._fail("Could not announce the result; session stopped")
+        except PlatformError as error:
+            self._announcement_failed("the result", error)
             return
         logger.info("Voting result announced")
+        if self._stop_requested():
+            self.stop(result_announced=True)
+            return
         try:
             self._game.submit(result.winner)
         except GameFileError as exc:
@@ -210,6 +236,14 @@ class Session:
         self._state = SessionState.WAITING_COMMAND
         self._message = "Waiting for the game to consume the command"
         logger.info("Command submitted; waiting for the game to consume it")
+
+    def _announcement_failed(self, announcement: str, error: PlatformError) -> None:
+        message = f"Could not announce {announcement}. Session stopped."
+        if error.issue is not None:
+            message += f" {error.issue.value}"
+        if error.retry_after is not None:
+            message += f" Wait {error.retry_after} seconds before restarting."
+        self._fail(message)
 
     def _fail(self, message: str) -> None:
         self._state = SessionState.ERROR

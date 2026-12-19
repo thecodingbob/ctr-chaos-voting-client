@@ -5,7 +5,7 @@ import pytest
 
 from chaos_voting.clock import Clock
 from chaos_voting.game.files import GameFileError
-from chaos_voting.platform import PlatformError
+from chaos_voting.platform import PlatformError, PlatformIssue
 from chaos_voting.session import Session, SessionState
 from chaos_voting.voting import RoundState
 
@@ -157,6 +157,23 @@ def test_ambiguous_result_failure_is_not_retried():
     session.tick()
     assert session.snapshot().state is SessionState.ERROR
     assert len(platform.results) == 1
+    assert not game.submissions
+
+
+def test_result_rate_limit_reports_safe_delay_and_stops():
+    session, game, platform, now = setup_session()
+    session.tick()
+
+    def fail(result):
+        raise PlatformError("private", issue=PlatformIssue.RATE_LIMIT, retry_after=36)
+
+    platform.announce_result = fail
+    now[0] = 10
+    session.tick()
+    assert session.state is SessionState.ERROR
+    assert "Rate limit" in session.snapshot().message
+    assert "36 seconds" in session.snapshot().message
+    assert "private" not in session.snapshot().message
     assert not game.submissions
 
 

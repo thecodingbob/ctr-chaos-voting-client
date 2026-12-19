@@ -41,7 +41,12 @@ Chat requests and new EventSub subscriptions use the latest validated token.
 An explicitly driven
 EventSub receiver can subscribe and forward chat events. A blocking runner
 connects it to the session, drains notifications before ticks, and retries
-connections until asked to stop.
+connections after temporary failures. EventSub authorization and permission
+errors stop the session. For HTTP 429 the client waits until the rate limit
+resets before reconnecting, using 60 seconds when no usable delay is provided.
+Stop interrupts the wait. Failed chat announcements stop the session without
+resending the message. Check the displayed reason and wait before restarting
+if Twitch reports a rate limit.
 At Twitch's keepalive deadline the receiver checks for queued messages and
 allows up to two extra seconds for delivery. During that check the runner
 holds off on closing the round. The voting deadline stays unchanged. Continued
@@ -99,7 +104,10 @@ leaves any pending command in place. Simulation never posts to Twitch.
    The window shows live counts, remaining time, the last winner,
    waiting states, errors and recent logs.
 6. Click **Stop** before changing settings. Stop and window close wait for
-   in-flight operations to finish. If Twitch rejects the current token, revokes
+   in-flight operations to finish. Stopping during the opening announcement
+   prevents voting from opening. If the result announcement is already in
+   flight, chat may still see the winner, but the client skips the game command
+   when it sees Stop before submission. If Twitch rejects the current token, revokes
    access, or renewal fails, voting stops. Use **Connect Twitch** again and
    restart the session. Temporary validation failures retry in the background
    while the current token is valid. An uncertain refresh exchange is never

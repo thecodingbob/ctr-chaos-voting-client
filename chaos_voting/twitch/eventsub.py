@@ -17,9 +17,10 @@ from urllib.request import Request, urlopen
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
-from chaos_voting.platform import ReceiverError
+from chaos_voting.platform import PlatformIssue, ReceiverError
 from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
+from chaos_voting.twitch.errors import classify_http_error
 
 logger = logging.getLogger(__name__)
 _socket_logger = logging.getLogger("chaos_voting.twitch.eventsub.websocket")
@@ -94,10 +95,13 @@ class TwitchEventSub:
             except Exception:  # noqa: BLE001 - callbacks are an external boundary
                 raise EventSubError("EventSub connection callback failed") from None
             logger.info("Twitch EventSub chat subscription connected (keepalive %ds)", keepalive)
-        except (EventSubError, OSError, WebSocketException, ValueError):
+        except EventSubError:
+            self.close()
+            raise
+        except (OSError, WebSocketException, ValueError):
             self.close()
             logger.warning("Could not establish Twitch EventSub chat subscription")
-            raise EventSubError("Could not establish Twitch EventSub chat subscription") from None
+            raise EventSubError("Could not connect to Twitch", issue=PlatformIssue.CONNECTION) from None
 
     def receive(self, timeout: float = 0) -> bool:
         """Process one message; return False when no message is available.
@@ -121,7 +125,8 @@ class TwitchEventSub:
             message = self._decode(raw)
             self._handle(message)
         except EventSubError:
-            self._disconnect("Twitch EventSub message collection interrupted")
+            self.close()
+            raise
         return True
 
     def _read_frame(self, timeout: float) -> str | bytes | None:
@@ -180,7 +185,7 @@ class TwitchEventSub:
                            "transport": {"method": "websocket", "session_id": session_id}})
         token = self._token.current() if isinstance(self._token, TwitchAccess) else self._token
         if not token:
-            raise EventSubError("Twitch authorization unavailable")
+            raise EventSubError("Twitch authorization unavailable", issue=PlatformIssue.AUTHORIZATION)
         request = Request(_SUBSCRIPTIONS_URL, data=body.encode("utf-8"), method="POST", headers={
             "Authorization": f"Bearer {token}", "Client-Id": self._client_id,
             "Content-Type": "application/json",
@@ -189,11 +194,11 @@ class TwitchEventSub:
             with self._opener(request, timeout=10) as response:
                 result = json.load(response)
         except HTTPError as exc:
-            if exc.code == 401 and isinstance(self._token, TwitchAccess):
-                self._token.invalidate(token)
-            raise EventSubError("Twitch EventSub subscription request failed") from None
+            issue, delay = classify_http_error(exc, self._token, token)
+            logger.warning("Twitch EventSub subscription failed with HTTP status %d", exc.code)
+            raise EventSubError("Twitch subscription failed", issue=issue, retry_after=delay) from None
         except (URLError, OSError, HTTPException, ValueError, UnicodeError):
-            raise EventSubError("Twitch EventSub subscription request failed") from None
+            raise EventSubError("Twitch subscription failed", issue=PlatformIssue.CONNECTION) from None
         if not isinstance(result, dict) or not isinstance(result.get("data"), list):
             raise EventSubError("Invalid Twitch EventSub subscription response")
         data = result["data"]
@@ -218,13 +223,16 @@ class TwitchEventSub:
             self._deadline = self._clock() + self._keepalive
         if kind == "session_keepalive":
             return
-        if kind in ("session_reconnect", "revocation"):
-            if kind == "revocation" and isinstance(self._token, TwitchAccess):
-                subscription = payload.get("subscription")
-                if isinstance(subscription, dict) and subscription.get("status") in (
-                    "authorization_revoked", "user_removed"
-                ):
+        if kind == "revocation":
+            subscription = payload.get("subscription")
+            if isinstance(subscription, dict) and subscription.get("status") in (
+                "authorization_revoked", "user_removed"
+            ):
+                if isinstance(self._token, TwitchAccess):
                     self._token.invalidate()
+                raise EventSubError("Twitch access revoked", issue=PlatformIssue.AUTHORIZATION)
+            raise EventSubError("EventSub subscription revoked", issue=PlatformIssue.REJECTED)
+        if kind == "session_reconnect":
             raise EventSubError("EventSub subscription interrupted")
         if kind != "notification" or metadata.get("subscription_type") != _SUBSCRIPTION_TYPE:
             raise EventSubError("Unexpected EventSub message")

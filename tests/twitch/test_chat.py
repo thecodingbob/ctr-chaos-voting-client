@@ -6,7 +6,7 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
-from chaos_voting.platform import PlatformError
+from chaos_voting.platform import PlatformError, PlatformIssue
 from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.twitch.auth import TwitchCredentials
@@ -111,6 +111,45 @@ def test_transport_errors_do_not_leak_secrets_or_retry(error, caplog):
     assert len(calls) == 1
     assert "secret-token" not in caplog.text
     assert "secret-token" not in str(exc.value)
+
+
+def test_late_401_does_not_require_reauthorization_or_resend():
+    access = TwitchAccess(TwitchCredentials("123", "login", 60, "old", "first"), 0, clock=lambda: 0)
+    requests = []
+
+    def fail(request, **kwargs):
+        requests.append(request)
+        access.update(TwitchCredentials("123", "login", 60, "new", "second"), 0)
+        raise HTTPError("url", 401, "private", {}, None)
+
+    platform = TwitchPlatform("client", access, "123", opener=fail)
+    with pytest.raises(PlatformError) as error:
+        platform.announce_options(("first", "second"))
+    assert error.value.issue is PlatformIssue.TOKEN_CHANGED
+    assert access.current() == "new"
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(("headers", "delay"), [
+    ({"Retry-After": "45"}, 45),
+    ({"Retry-After": "Thu, 01 Jan 1970 00:05:00 GMT", "Ratelimit-Reset": "150"}, 200),
+    ({"Ratelimit-Reset": "invalid"}, 60),
+    ({"Retry-After": "9" * 100}, 60),
+])
+def test_rate_limited_chat_reports_delay_without_retry(headers, delay, monkeypatch):
+    monkeypatch.setattr("chaos_voting.twitch.errors.time", lambda: 100.25)
+    requests = []
+
+    def fail(request, **kwargs):
+        requests.append(request)
+        raise HTTPError("url", 429, "private", headers, None)
+
+    platform = TwitchPlatform("client", "token", "123", opener=fail)
+    with pytest.raises(PlatformError) as error:
+        platform.announce_options(("first", "second"))
+    assert error.value.issue is PlatformIssue.RATE_LIMIT
+    assert error.value.retry_after == delay
+    assert len(requests) == 1
 
 
 def test_long_announcement_fails_without_sending():

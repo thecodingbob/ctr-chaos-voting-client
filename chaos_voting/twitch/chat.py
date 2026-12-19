@@ -11,9 +11,10 @@ from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from chaos_voting.platform import PlatformError, VotingPlatform
+from chaos_voting.platform import PlatformError, PlatformIssue, VotingPlatform
 from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
+from chaos_voting.twitch.errors import classify_http_error
 from chaos_voting.voting import RoundResult
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ class TwitchPlatform(VotingPlatform):
         access = self._access_token
         token = access.current() if isinstance(access, TwitchAccess) else access
         if not token:
-            raise PlatformError("Twitch authorization unavailable")
+            raise PlatformError("Twitch authorization unavailable", issue=PlatformIssue.AUTHORIZATION)
         request = Request(_CHAT_URL, data=body, headers={
             "Authorization": f"Bearer {token}",
             "Client-Id": self._client_id,
@@ -88,17 +89,16 @@ class TwitchPlatform(VotingPlatform):
             with self._opener(request, timeout=10) as response:
                 payload = json.load(response)
         except HTTPError as exc:
-            if exc.code == 401 and isinstance(access, TwitchAccess):
-                access.invalidate(token)
             logger.warning("Twitch chat request failed with HTTP status %d", exc.code)
-            raise PlatformError(f"Twitch chat request failed (HTTP {exc.code})") from None
+            issue, delay = classify_http_error(exc, access, token)
+            raise PlatformError("Twitch chat request failed", issue=issue, retry_after=delay) from None
         except (URLError, OSError, HTTPException, ValueError, UnicodeError):
             logger.warning("Twitch chat request failed or returned an invalid response")
-            raise PlatformError("Twitch chat request failed or returned an invalid response") from None
+            raise PlatformError("Twitch chat request failed", issue=PlatformIssue.UNCONFIRMED) from None
         if not isinstance(payload, dict):
-            raise PlatformError("Twitch chat returned an invalid response")
+            raise PlatformError("Twitch chat returned an invalid response", issue=PlatformIssue.UNCONFIRMED)
         data = payload.get("data")
         if (not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict)
                 or data[0].get("is_sent") is not True):
             logger.warning("Twitch chat did not confirm message delivery")
-            raise PlatformError("Twitch chat did not confirm message delivery")
+            raise PlatformError("Twitch chat did not confirm message delivery", issue=PlatformIssue.UNCONFIRMED)
