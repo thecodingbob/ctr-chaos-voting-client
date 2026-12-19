@@ -50,7 +50,7 @@ def validate_settings(game_directory: str | None, duration: str) -> tuple[Path |
 class DesktopApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        root.title("CTR Chaos Voting")
+        root.title("CTRE Chaos Voting")
         root.minsize(520, 400)
 
         self.game_directory = tk.StringVar(root)

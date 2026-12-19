@@ -13,7 +13,7 @@ from chaos_voting.ui.ui import DesktopApp
 @pytest.fixture
 def path(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    return tmp_path / "CTR Chaos Voting" / "preferences.json"
+    return tmp_path / "CTRE Chaos Voting" / "preferences.json"
 
 
 def test_round_trip_and_clear(path):

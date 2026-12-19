@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 def preferences_path() -> Path:
     local = os.environ.get("LOCALAPPDATA")
     base = Path(local) if local else Path.home() / "AppData" / "Local"
-    return base / "CTR Chaos Voting" / "preferences.json"
+    return base / "CTRE Chaos Voting" / "preferences.json"
 
 
 def parse_duration(value: str) -> float:

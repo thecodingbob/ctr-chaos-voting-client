@@ -95,7 +95,7 @@ Uncheck **OBS overlay** to hide it.
 
 The **Client ID** is masked on screen and saved in plain text. Twitch tokens
 and authorization codes stay in memory. To reset preferences, close the client
-and delete `%LOCALAPPDATA%\CTR Chaos Voting\preferences.json`.
+and delete `%LOCALAPPDATA%\CTRE Chaos Voting\preferences.json`.
 
 The overlay reopens if you left it enabled. Voting always starts manually,
 and simulation reopens in preview mode.
