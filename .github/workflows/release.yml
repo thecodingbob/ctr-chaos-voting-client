@@ -1,0 +1,57 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+          architecture: x64
+      - name: Create build environment with the selected Python
+        run: python -m venv build\venv
+      - name: Lint, test and build
+        run: .\scripts\build.ps1
+      - name: Check executable version against tag
+        run: |
+          $info = (Get-Item dist\CTREChaosVoting.exe).VersionInfo
+          if ("v$($info.ProductVersion)" -cne $env:GITHUB_REF_NAME -or $info.FileVersion -ne $info.ProductVersion) {
+            throw "Tag $env:GITHUB_REF_NAME does not match product $($info.ProductVersion) and file $($info.FileVersion)."
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: |
+            dist/CTREChaosVoting.exe
+            dist/CTREChaosVoting.exe.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+      - name: Verify checksum
+        run: sha256sum --check CTREChaosVoting.exe.sha256
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "CTRE Chaos Voting $GITHUB_REF_NAME" \
+            CTREChaosVoting.exe CTREChaosVoting.exe.sha256

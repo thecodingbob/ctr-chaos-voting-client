@@ -6,6 +6,8 @@ on:
       - main
     tags:
       - '*'
+      # The release build already runs lint and tests.
+      - '!v[0-9]+.[0-9]+.[0-9]+'
   pull_request:
 
 permissions:

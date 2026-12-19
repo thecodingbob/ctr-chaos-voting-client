@@ -5,7 +5,8 @@ Viewers vote by typing a number. OBS can show the live results.
 
 ## Run on Windows
 
-On Windows x64, double-click `CTREChaosVoting.exe`. Python is included.
+Download `CTREChaosVoting.exe` from [Releases](https://github.com/thecodingbob/ctr-chaos-voting-client/releases)
+and double-click it on Windows x64. Python is included.
 
 <details>
 <summary>Run from source instead</summary>
@@ -125,5 +126,19 @@ uses it for both the Windows file and product versions.
 
 Use `.\scripts\build.ps1 -OneDir` for troubleshooting. Keep the entire
 `dist\CTREChaosVoting` folder together in this mode.
+
+### Publish a release
+
+After merging the version change, tag the release commit on `main` and push
+the tag. For example, for version `0.1.0` run these commands from that commit.
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Pushing a `vMAJOR.MINOR.PATCH` tag triggers a Windows build. GitHub Actions
+checks the executable version and checksum, then publishes the executable,
+checksum and generated release notes automatically.
 
 </details>

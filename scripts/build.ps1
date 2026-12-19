@@ -30,7 +30,8 @@ try {
     $exe = Get-Item -LiteralPath $output
     if (-not $OneDir) {
         $hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$hash  $($exe.Name)" | Set-Content -Encoding ascii -LiteralPath "$output.sha256"
+        # Use LF for sha256sum on the Linux release runner.
+        "$hash  $($exe.Name)`n" | Set-Content -NoNewline -Encoding ascii -LiteralPath "$output.sha256"
         Write-Host "SHA256 $hash"
     }
     Write-Host ("{0} ({1:N2} MiB)" -f $exe.FullName, ($exe.Length / 1MB))
