@@ -57,6 +57,32 @@ def test_latest_valid_vote_and_exact_messages(clock: Clock) -> None:
     assert round_.close() == result
 
 
+def test_snapshot_reuse_and_vote_changes(clock: Clock) -> None:
+    round_ = make_round(clock)
+    prepared = round_.snapshot()
+    round_.open()
+    opened = round_.snapshot()
+    assert prepared.state is RoundState.PREPARED
+    assert opened.state is RoundState.OPEN
+    assert round_.vote("one", "1")
+    first = round_.snapshot()
+    assert round_.vote("one", "1")
+    assert not round_.vote("one", "invalid")
+    assert round_.snapshot() is first
+    assert round_.vote("two", "3")
+    assert round_.vote("one", "2")
+    assert round_.vote("two", "2")
+    assert opened.counts == (0, 0, 0)
+    assert first.counts == (1, 0, 0)
+    assert round_.snapshot().counts == (0, 2, 0)
+    clock.now = 10
+    assert round_.close() == RoundResult(opened.options[1], 2, 2, False)
+    closed = round_.snapshot()
+    assert closed.state is RoundState.CLOSED
+    assert closed.winner == opened.options[1]
+    assert round_.snapshot() is closed
+
+
 def test_tie_for_second_place_does_not_require_random_selection(clock: Clock) -> None:
     round_ = make_round(clock)
     round_.open()

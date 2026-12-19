@@ -15,7 +15,7 @@ from random import Random
 from chaos_voting.clock import Clock
 from chaos_voting.game.files import GameFileError, GameProvider
 from chaos_voting.platform import PlatformError, VotingPlatform
-from chaos_voting.voting import RoundSnapshot, RoundState, VotingRound
+from chaos_voting.voting import RoundSnapshot, VotingRound
 
 logger = logging.getLogger(__name__)
 _MAX_ROUND_MESSAGE_IDS = 10_000
@@ -59,14 +59,23 @@ class Session:
         self._state = SessionState.STOPPED
         self._message = "Session stopped"
         self._round: VotingRound | None = None
+        self._snapshot = SessionSnapshot(self._state, self._message, None)
         self._connected = False
         self._round_opened_at: datetime | None = None
         self._current_message_ids: set[str] = set()
         self._previous_message_ids: set[str] = set()
 
+    @property
+    def state(self) -> SessionState:
+        return self._state
+
     def snapshot(self) -> SessionSnapshot:
-        return SessionSnapshot(self._state, self._message,
-                               self._round.snapshot() if self._round else None)
+        current = self._round.snapshot() if self._round else None
+        cached = self._snapshot
+        if (cached.state is not self._state or cached.message != self._message
+                or cached.round is not current):
+            self._snapshot = SessionSnapshot(self._state, self._message, current)
+        return self._snapshot
 
     def start(self) -> None:
         if self._state not in (SessionState.STOPPED, SessionState.ERROR):
@@ -77,7 +86,7 @@ class Session:
         logger.info("Session started")
 
     def stop(self) -> None:
-        if self._round is not None and self._round.snapshot().state in (RoundState.PREPARED, RoundState.OPEN):
+        if self._round is not None and self._round.cancellable:
             self._round.cancel("Session stopped")
         self._state = SessionState.STOPPED
         self._message = "Session stopped; any submitted command may still be consumed later"
@@ -88,7 +97,7 @@ class Session:
             logger.info("Voting platform %s", "connected" if connected else "disconnected")
         self._connected = connected
         if not connected and self._state not in (SessionState.STOPPED, SessionState.ERROR):
-            if self._round and self._round.snapshot().state in (RoundState.PREPARED, RoundState.OPEN):
+            if self._round and self._round.cancellable:
                 self._round.cancel("Voting platform disconnected; votes may be incomplete")
                 logger.warning("Voting round cancelled because the platform disconnected")
             self._state = SessionState.WAITING_CONNECTION
@@ -113,16 +122,15 @@ class Session:
                 or message_id in self._previous_message_ids):
             return False
         assert self._round is not None
-        deadline = self._round.snapshot().deadline
-        assert deadline is not None
-        if self._clock.monotonic() >= deadline:
-            return False
         if len(self._current_message_ids) >= _MAX_ROUND_MESSAGE_IDS:
-            self._round.cancel("Message deduplication capacity reached")
-            self._fail("Message deduplication capacity reached; voting cancelled")
+            if self._round.accepts_vote(user_id, message):
+                self._round.cancel("Message deduplication capacity reached")
+                self._fail("Message deduplication capacity reached; voting cancelled")
+            return False
+        if not self._round.vote(user_id, message):
             return False
         self._current_message_ids.add(message_id)
-        return self.vote(user_id, message)
+        return True
 
     def tick(self) -> None:
         if not self._connected and self._state not in (SessionState.STOPPED, SessionState.ERROR):
@@ -134,9 +142,7 @@ class Session:
                 return
             case SessionState.VOTING:
                 assert self._round is not None
-                deadline = self._round.snapshot().deadline
-                assert deadline is not None
-                if self._clock.monotonic() >= deadline:
+                if self._round.expired:
                     self._close_round()
             case (SessionState.WAITING_CONNECTION | SessionState.WAITING_COMMAND
                   | SessionState.WAITING_CATALOG):
@@ -170,7 +176,7 @@ class Session:
         self._round = VotingRound(catalog, self._duration, clock=self._clock.monotonic,
                                   random=self._random)
         try:
-            self._platform.announce_options(self._round.snapshot().options)
+            self._platform.announce_options(self._round.options)
         except PlatformError:
             self._round.cancel("Could not announce options")
             self._fail("Could not announce options; session stopped")

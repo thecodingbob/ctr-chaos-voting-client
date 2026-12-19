@@ -195,6 +195,51 @@ def test_event_requires_timezone_and_respects_monotonic_deadline():
     assert not session.vote_event("user", "1", "id", opened)
 
 
+def test_session_snapshot_tracks_changes_without_rebuilding_unchanged_rounds():
+    session, game, _, _ = setup_session()
+    game.error = True
+    session.tick()
+    unavailable = session.snapshot()
+    game.error = False
+    game.effects = ["one"]
+    session.tick()
+    assert session.snapshot().state == unavailable.state
+    assert session.snapshot().message != unavailable.message
+    game.effects.append("two")
+    session.tick()
+    opened = session.snapshot()
+    session.tick()
+    assert session.snapshot() is opened
+    assert session.vote("user", "1")
+    voted = session.snapshot()
+    assert voted.round.counts == (1, 0)
+    assert opened.round.counts == (0, 0)
+    session.connection_changed(False)
+    assert session.snapshot().round.state is RoundState.CANCELLED
+    assert voted.round.state is RoundState.OPEN
+    session.stop()
+    session.start()
+    assert session.snapshot().round is None
+
+
+def test_only_accepted_votes_consume_deduplication_capacity(monkeypatch):
+    monkeypatch.setattr("chaos_voting.session._MAX_ROUND_MESSAGE_IDS", 2)
+    session, game, _, now = setup_session()
+    game.effects = ["one", "two"]
+    session.tick()
+    timestamp = datetime(2026, 11, 6, 10, tzinfo=UTC)
+    for i, message in enumerate(("hello", "3", " 1", "01")):
+        assert not session.vote_event("user", message, str(i), timestamp)
+    assert session.vote_event("user", "1", "first", timestamp)
+    assert session.vote_event("user", "2", "second", timestamp)
+    assert not session.vote_event("user", "1", "first", timestamp)
+    assert not session.vote_event("user", "hello", "extra", timestamp)
+    assert session.snapshot().round.counts == (0, 1)
+    now[0] = 10
+    session.tick()
+    assert game.submissions == [session.snapshot().round.options[1]]
+
+
 def test_deduplication_capacity_cancels_round(monkeypatch):
     monkeypatch.setattr("chaos_voting.session._MAX_ROUND_MESSAGE_IDS", 1)
     opened = datetime(2026, 11, 6, 10, tzinfo=UTC)

@@ -1,7 +1,6 @@
 """Voting round rules, independent of the game and chat platform."""
 
 import logging
-from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -56,13 +55,28 @@ class VotingRound:
         self._random = random if random is not None else Random()
         self._clock = clock
         self._options = tuple(self._random.sample(effects, min(3, len(effects))))
+        self._choices = tuple(str(i + 1) for i in range(len(self._options)))
         self._duration = duration
         self._deadline: float | None = None
         self._votes: dict[str, int] = {}
+        self._counts = [0] * len(self._options)
+        self._snapshot: RoundSnapshot | None = None
         self._state = RoundState.PREPARED
         self._result: RoundResult | None = None
         self._cancellation_reason: str | None = None
         logger.info("Voting round prepared with %d options", len(self._options))
+
+    @property
+    def options(self) -> tuple[str, ...]:
+        return self._options
+
+    @property
+    def cancellable(self) -> bool:
+        return self._state in (RoundState.PREPARED, RoundState.OPEN)
+
+    @property
+    def expired(self) -> bool:
+        return self._deadline is not None and self._clock() >= self._deadline
 
     def open(self) -> None:
         """Open voting after the options have been announced."""
@@ -70,21 +84,28 @@ class VotingRound:
             raise RuntimeError("Only a prepared round can be opened")
         self._deadline = self._clock() + self._duration
         self._state = RoundState.OPEN
+        self._snapshot = None
         logger.info("Voting round opened for %s seconds", self._duration)
+
+    def accepts_vote(self, user_id: str, message: str) -> bool:
+        return (
+            self._state is RoundState.OPEN and bool(user_id)
+            and message in self._choices and not self.expired
+        )
 
     def vote(self, user_id: str, message: str) -> bool:
         """Record the latest valid vote; reject messages outside the voting window."""
-        if self._state is not RoundState.OPEN:
-            return False
-        assert self._deadline is not None
-        if self._clock() >= self._deadline:
-            return False
-        if not user_id or message not in ("1", "2", "3"):
+        if not self.accepts_vote(user_id, message):
             return False
         index = int(message) - 1
-        if index >= len(self._options):
-            return False
+        previous = self._votes.get(user_id)
+        if previous == index:
+            return True
+        if previous is not None:
+            self._counts[previous] -= 1
+        self._counts[index] += 1
         self._votes[user_id] = index
+        self._snapshot = None
         return True
 
     def close(self) -> RoundResult:
@@ -94,13 +115,11 @@ class VotingRound:
             return self._result
         if self._state is not RoundState.OPEN:
             raise RuntimeError("Only an open round can be closed")
-        assert self._deadline is not None
-        if self._clock() < self._deadline:
+        if not self.expired:
             raise RuntimeError("The voting window is still open")
-        counts = Counter(self._votes.values())
-        highest = max(counts.values(), default=0)
+        highest = max(self._counts)
         candidates = [
-            option for index, option in enumerate(self._options) if counts[index] == highest
+            option for option, count in zip(self._options, self._counts) if count == highest
         ]
         self._result = RoundResult(
             winner=self._random.choice(candidates),
@@ -109,26 +128,29 @@ class VotingRound:
             random_selection=len(candidates) > 1,
         )
         self._state = RoundState.CLOSED
+        self._snapshot = None
         logger.info("Voting round closed with %d votes", len(self._votes))
         return self._result
 
     def cancel(self, reason: str) -> None:
         """Cancel a prepared or open round, including after the deadline."""
-        if self._state not in (RoundState.PREPARED, RoundState.OPEN):
+        if not self.cancellable:
             raise RuntimeError("Only a prepared or open round can be cancelled")
         if not reason:
             raise ValueError("A cancellation reason is required")
         self._cancellation_reason = reason
         self._state = RoundState.CANCELLED
+        self._snapshot = None
         logger.info("Voting round cancelled")
 
     def snapshot(self) -> RoundSnapshot:
-        counts = Counter(self._votes.values())
-        return RoundSnapshot(
-            state=self._state,
-            options=self._options,
-            counts=tuple(counts[index] for index in range(len(self._options))),
-            deadline=self._deadline,
-            winner=self._result.winner if self._result else None,
-            cancellation_reason=self._cancellation_reason,
-        )
+        if self._snapshot is None:
+            self._snapshot = RoundSnapshot(
+                state=self._state,
+                options=self._options,
+                counts=tuple(self._counts),
+                deadline=self._deadline,
+                winner=self._result.winner if self._result else None,
+                cancellation_reason=self._cancellation_reason,
+            )
+        return self._snapshot

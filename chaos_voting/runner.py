@@ -66,14 +66,14 @@ class SessionRunner:
                         self._tick(stop)
                     except ReceiverError:
                         connected = False
-                        if self._session.snapshot().state is SessionState.ERROR:
+                        if self._session.state is SessionState.ERROR:
                             logger.error("Session failed; stopping runner")
                             break
                         logger.warning("Vote receiver interrupted; waiting to reconnect")
                         self._publish()
                         stop.wait(self._reconnect_interval)
                         continue
-                    if self._session.snapshot().state is SessionState.ERROR:
+                    if self._session.state is SessionState.ERROR:
                         logger.error("Session failed; stopping runner")
                         break
                     if not stop.is_set():
@@ -81,7 +81,7 @@ class SessionRunner:
                         stop.wait(self._tick_interval)
             finally:
                 try:
-                    if self._session.snapshot().state is not SessionState.ERROR:
+                    if self._session.state is not SessionState.ERROR:
                         self._session.stop()
                     self._publish()
                 finally:

@@ -48,7 +48,8 @@ holds off on closing the round. The voting deadline stays unchanged. Continued
 silence cancels an open round and triggers reconnection.
 The desktop app runs the session on a worker thread and reads immutable snapshots.
 The session filters EventSub notification timestamps before round opening and
-deduplicates IDs across two rounds.
+deduplicates accepted vote IDs across two rounds. Ordinary chat messages and
+out-of-range choices do not use the 10,000-ID budget per round.
 Twitch's notification timestamp is not necessarily the chat publication time.
 Votes processed after the monotonic deadline are ignored, and processing order
 may not match chat publication order. The optional OBS browser source reads
