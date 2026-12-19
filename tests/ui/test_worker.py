@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 from chaos_voting.runner import SessionRunner
 from chaos_voting.session import Session, SessionState
+from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.twitch.auth import TwitchCredentials
 from chaos_voting.ui.ui import round_details
 from chaos_voting.ui.worker import SessionWorker
@@ -25,7 +26,8 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
     class Receiver:
         calls = 0
 
-        def __init__(self, *args, on_connection, on_message):
+        def __init__(self, *args, audience, on_connection, on_message):
+            assert audience is VoteAudience.SUBSCRIBERS
             self.open = lambda: on_connection(True)
             self.vote = on_message
 
@@ -45,13 +47,15 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr("chaos_voting.ui.worker.TwitchPlatform", Mock(return_value=chat))
+    platform = Mock(return_value=chat)
+    monkeypatch.setattr("chaos_voting.ui.worker.TwitchPlatform", platform)
     monkeypatch.setattr("chaos_voting.ui.worker.Session", partial(Session, clock=clock))
     monkeypatch.setattr("chaos_voting.ui.worker.TwitchEventSub", Receiver)
     monkeypatch.setattr("chaos_voting.ui.worker.SessionRunner", partial(SessionRunner, tick_interval=0.001))
-    worker.start(tmp_path, 20, "client", CREDENTIALS)
+    worker.start(tmp_path, 20, "client", CREDENTIALS, audience=VoteAudience.SUBSCRIBERS)
     try:
         assert voted.wait(5)
+        assert platform.call_args.kwargs["audience"] is VoteAudience.SUBSCRIBERS
         snapshot, winner = worker.read()
         assert snapshot.state is SessionState.VOTING
         assert snapshot.round.counts == (0, 1, 0)

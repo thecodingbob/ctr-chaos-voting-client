@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from chaos_voting.overlay import Overlay
 from chaos_voting.session import SessionSnapshot, SessionState
+from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.ui.auth import AuthPanel
 from chaos_voting.ui.simulation import SimulationPanel
 from chaos_voting.ui.ui_logs import LogPanel
@@ -194,6 +195,7 @@ class DesktopApp:
         else:
             self.auth.client_entry.configure(state=state)
             self.auth.connect_button.configure(state=state)
+            self.auth.audience_box.configure(state="disabled" if locked else "readonly")
         if not locked:
             self._mode_changed()
 
@@ -219,7 +221,10 @@ class DesktopApp:
             self._worker.start_simulation(simulation, duration, directory)
         else:
             assert directory is not None and credentials is not None
-            self._worker.start(directory, duration, self.auth.client_id.get().strip(), credentials)
+            self._worker.start(
+                directory, duration, self.auth.client_id.get().strip(), credentials,
+                audience=VoteAudience(self.auth.audience_box.get()),
+            )
         self._lock_settings(True)
         self.start_button.configure(state="disabled")
         self.stop_button.configure(state="normal")

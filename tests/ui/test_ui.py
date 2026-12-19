@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.ui.ui import DesktopApp, validate_settings
 
 
@@ -14,6 +15,7 @@ def desktop(tmp_path, monkeypatch):
     app.root = Mock()
     app.overlay = Mock()
     app.auth = Mock()
+    app.auth.audience_box.get.return_value = "VIPs only"
     app.platforms, app.simulation, app.disconnect_button = Mock(), Mock(), Mock()
     app.game_directory = Mock()
     app.game_directory.get.return_value = str(tmp_path)
@@ -36,6 +38,7 @@ def test_session_controls_wait_for_worker_before_closing(desktop, expire):
     app._start()
     app._start()
     worker.start.assert_called_once()
+    assert worker.start.call_args.kwargs["audience"] is VoteAudience.VIPS
     app._lock_settings.assert_called_once_with(True)
     if expire:
         app.auth.credentials = None

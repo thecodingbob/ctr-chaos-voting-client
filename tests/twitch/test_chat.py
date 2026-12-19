@@ -7,6 +7,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from chaos_voting.platform import PlatformError
+from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.twitch.chat import TwitchPlatform
 from chaos_voting.voting import RoundResult
 
@@ -15,14 +16,15 @@ class Response(io.BytesIO):
     pass
 
 
-def test_announcements_use_authenticated_channel_and_number_options(caplog):
+@pytest.mark.parametrize("audience", list(VoteAudience))
+def test_announcements_use_authenticated_channel_and_number_options(caplog, audience):
     requests = []
 
     def open_request(request, *, timeout):
         requests.append((request, timeout))
         return Response(b'{"data":[{"is_sent":true}]}')
 
-    platform = TwitchPlatform("client", "secret-token", "123", opener=open_request)
+    platform = TwitchPlatform("client", "secret-token", "123", opener=open_request, audience=audience)
     with caplog.at_level(logging.INFO, logger="chaos_voting.twitch.chat"):
         platform.announce_options(("moon-gravity", "giant--karts"))
         platform.announce_result(RoundResult("moon-gravity", 3, 5, False))
@@ -30,9 +32,10 @@ def test_announcements_use_authenticated_channel_and_number_options(caplog):
     assert timeout == 10
     assert request.full_url == "https://api.twitch.tv/helix/chat/messages"
     assert request.get_header("Authorization") == "Bearer secret-token"
+    prefix = "" if audience is VoteAudience.EVERYONE else f"[{audience.value}] "
     assert json.loads(request.data) == {
         "broadcaster_id": "123", "sender_id": "123",
-        "message": "1: moon gravity | 2: giant karts",
+        "message": prefix + "1: moon gravity | 2: giant karts",
     }
     assert "3:" not in json.loads(request.data)["message"]
     assert json.loads(requests[1][0].data)["message"] == (

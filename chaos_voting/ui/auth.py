@@ -7,6 +7,7 @@ from threading import Event, Thread
 from time import monotonic
 from tkinter import ttk
 
+from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.twitch.auth import AuthenticationError, TwitchCredentials, TwitchDeviceAuth
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,14 @@ class AuthPanel(ttk.LabelFrame):
         self.client_entry.grid(row=0, column=1, sticky="ew")
         self.connect_button = ttk.Button(self, text="Connect Twitch", command=self._connect)
         self.connect_button.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        voting = ttk.Frame(self)
+        voting.grid(row=1, column=1, sticky="e", pady=(8, 0))
+        ttk.Label(voting, text="Who can vote?").pack(side="left", padx=(0, 8))
+        self.audience_box = ttk.Combobox(
+            voting, values=[group.value for group in VoteAudience], state="readonly", width=22
+        )
+        self.audience_box.set(VoteAudience.EVERYONE.value)
+        self.audience_box.pack(side="left")
         ttk.Label(self, textvariable=self.status, wraplength=460).grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(8, 0)
         )

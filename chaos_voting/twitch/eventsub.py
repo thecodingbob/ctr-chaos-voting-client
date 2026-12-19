@@ -18,6 +18,7 @@ from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
 from chaos_voting.platform import ReceiverError
+from chaos_voting.twitch.audience import VoteAudience
 
 logger = logging.getLogger(__name__)
 _socket_logger = logging.getLogger("chaos_voting.twitch.eventsub.websocket")
@@ -46,6 +47,7 @@ class TwitchEventSub:
         self, client_id: str, access_token: str, user_id: str, *,
         on_connection: Callable[[bool], None],
         on_message: Callable[[str, str, str, datetime], object],
+        audience: VoteAudience = VoteAudience.EVERYONE,
         connector: Callable = connect, opener: Callable = urlopen,
         clock: Callable[[], float] = monotonic,
     ) -> None:
@@ -56,6 +58,7 @@ class TwitchEventSub:
         self._user_id = user_id
         self._on_connection = on_connection
         self._on_message = on_message
+        self._audience = audience
         self._connector = connector
         self._opener = opener
         self._clock = clock
@@ -227,6 +230,8 @@ class TwitchEventSub:
                 raise ValueError("Missing timestamp timezone")
         except ValueError:
             raise EventSubError("Invalid EventSub notification timestamp") from None
+        if not self._audience.allows(event.get("badges")):
+            return
         try:
             self._on_message(user_id, text, event_id, sent_at)
         except Exception:  # noqa: BLE001 - callbacks are an external boundary

@@ -10,6 +10,7 @@ import pytest
 from chaos_voting.clock import Clock
 from chaos_voting.game.files import GameFiles
 from chaos_voting.session import Session, SessionState
+from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.twitch.eventsub import EventSubError, TwitchEventSub
 from chaos_voting.voting import RoundState
 
@@ -35,14 +36,14 @@ class Socket:
         self.closed = True
 
 
-def notification(event_id="event", text="1", user="private-user"):
+def notification(event_id="event", text="1", user="private-user", **fields):
     return message("notification", {"event": {"broadcaster_user_id": "123",
-                   "chatter_user_id": user, "message": {"text": text}}},
+                   "chatter_user_id": user, "message": {"text": text}, **fields}},
                    message_id=event_id, message_timestamp="2026-11-06T10:00:00Z",
                    subscription_type="channel.chat.message")
 
 
-def setup(*messages, response=None, clock=lambda: 0):
+def setup(*messages, response=None, clock=lambda: 0, audience=VoteAudience.EVERYONE):
     socket = Socket(WELCOME, *messages)
     events, requests = [], []
 
@@ -51,10 +52,37 @@ def setup(*messages, response=None, clock=lambda: 0):
         return io.BytesIO(json.dumps(response or {"data": [{"status": "enabled"}]}).encode())
 
     receiver = TwitchEventSub("client", "secret-token", "123", on_connection=events.append,
+                              audience=audience,
                               on_message=lambda user, text, event_id, timestamp:
                               events.append((user, text, event_id, timestamp)),
                               connector=lambda *args, **kwargs: socket, opener=subscribe, clock=clock)
     return receiver, socket, events, requests
+
+
+@pytest.mark.parametrize(("audience", "accepted"), [
+    (VoteAudience.SUBSCRIBERS, ["subscriber", "founder", "both"]),
+    (VoteAudience.VIPS, ["vip", "both"]),
+    (VoteAudience.SUBSCRIBERS_OR_VIPS, ["subscriber", "founder", "vip", "both"]),
+])
+def test_badges_checked_for_each_message_from_same_user(audience, accepted):
+    messages = [
+        notification(name, badges=[{"set_id": name, "id": "1"}])
+        for name in ("subscriber", "founder", "vip", "moderator", "broadcaster", "sub-gifter")
+    ]
+    messages.extend([
+        notification("missing"),
+        notification("empty", badges=[], source_badges=[{"set_id": "subscriber"}]),
+        notification("invalid", badges={"set_id": "vip"}),
+        notification("bad-entry", badges=[None, {}, {"set_id": []}]),
+        notification("both", badges=[{"set_id": "vip"}, {"set_id": "subscriber"}]),
+    ])
+    receiver, _, events, _ = setup(*messages, audience=audience)
+    receiver.open()
+    for _ in messages:
+        assert receiver.receive()
+    assert events[0] is True
+    assert [event[2] for event in events[1:]] == accepted
+    receiver.close()
 
 
 def test_subscribe_receive_and_disconnect(caplog):

@@ -80,14 +80,21 @@ leaves any pending command in place. Simulation never posts to Twitch.
    by the project maintainer. The field masks the ID on screen. Click **Connect
    Twitch** and follow the device authorization instructions. Check the displayed
    account before starting. Settings and credentials are kept only in memory.
-4. Click **Start** to post voting options in that account's channel. Viewers
+4. Choose **Who can vote?** in the Twitch tab before starting. **Everyone**
+   is the default. **Subscribers only** accepts subscriber and founder badges,
+   **VIPs only** accepts the VIP badge, and **Subscribers or VIPs** accepts
+   either group. Restricted rounds announce the requirement in chat. The
+   client silently ignores messages without a matching channel badge, even
+   from moderators or the broadcaster. This leaves Twitch chat open and
+   requires no extra permissions. Simulation is unaffected.
+5. Click **Start** to post voting options in that account's channel. Viewers
    send a single number from the announced choices. Their last valid vote
    counts. Chat displays effect names with spaces instead of hyphens. The
    closing message shows the winner's votes out of all valid votes and explains
    any random selection due to a tie or no votes.
    The window shows live counts, remaining time, the last winner,
    waiting states, errors and recent logs.
-5. Click **Stop** before changing settings. Stop and window close wait for
+6. Click **Stop** before changing settings. Stop and window close wait for
    in-flight operations to finish. Reauthorize after token expiry.
 
 An existing `command` blocks new rounds, including after a restart. Stopping

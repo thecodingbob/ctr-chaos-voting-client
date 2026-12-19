@@ -12,6 +12,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from chaos_voting.platform import PlatformError, VotingPlatform
+from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.voting import RoundResult
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,7 @@ class TwitchPlatform(VotingPlatform):
 
     def __init__(
         self, client_id: str, access_token: str, user_id: str, *,
+        audience: VoteAudience = VoteAudience.EVERYONE,
         opener: Callable = urlopen,
     ) -> None:
         if not all((client_id, access_token, user_id)):
@@ -37,6 +39,7 @@ class TwitchPlatform(VotingPlatform):
         self._client_id = client_id
         self._access_token = access_token
         self._user_id = user_id
+        self._audience = audience
         self._opener = opener
 
     def announce_options(self, options: tuple[str, ...]) -> None:
@@ -45,6 +48,8 @@ class TwitchPlatform(VotingPlatform):
         choices = " | ".join(
             f"{number}: {_effect_name(option)}" for number, option in enumerate(options, 1)
         )
+        if self._audience is not VoteAudience.EVERYONE:
+            choices = f"[{self._audience.value}] {choices}"
         self._send(choices)
         logger.info("Twitch voting options sent")
 
