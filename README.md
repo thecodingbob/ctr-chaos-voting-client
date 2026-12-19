@@ -133,7 +133,12 @@ In **Settings → Actions → General → Workflow permissions**, enable
 
 1. Open **Actions → Prepare release → Run workflow** on `main`.
 2. Choose **patch**, **minor** or **major** and run the workflow.
-3. Review the version PR, approve the CI run if prompted, then merge it.
+3. Review the PR from `release/vMAJOR.MINOR.PATCH`, approve the CI run if
+   prompted, then merge it.
+
+If PR creation fails after the branch is pushed, rerun **Prepare release**
+with the same increment. It reuses the branch only if the base commit and
+version change still match.
 
 GitHub Actions builds the merged commit, checks the version and checksum,
 then tags it and publishes the executable, checksum and generated release notes.

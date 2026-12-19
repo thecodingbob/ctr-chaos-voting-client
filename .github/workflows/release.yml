@@ -18,7 +18,7 @@ jobs:
       (github.event.pull_request.merged &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        github.event.pull_request.user.login == 'github-actions[bot]' &&
-       startsWith(github.head_ref, 'codex/release-v'))
+        startsWith(github.head_ref, 'release/v'))
     runs-on: windows-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -55,7 +55,7 @@ jobs:
             throw "Invalid executable version $tag"
           }
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
-            if ($env:GITHUB_HEAD_REF -cnotlike "codex/release-$tag-*") {
+            if ($env:GITHUB_HEAD_REF -cne "release/$tag") {
               throw "Release branch does not match $tag"
             }
           } elseif ($env:GITHUB_REF_NAME -cne $tag) {

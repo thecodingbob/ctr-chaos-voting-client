@@ -29,7 +29,7 @@ jobs:
           BUMP: ${{ inputs.bump }}
         run: |
           pending=$(gh api --paginate 'repos/{owner}/{repo}/pulls?base=main&state=open' \
-            --jq '.[] | select(.user.login == "github-actions[bot]") | select(.head.ref | startswith("codex/release-v")) | .html_url')
+            --jq '.[] | select(.user.login == "github-actions[bot]") | select(.head.ref | startswith("release/v")) | .html_url')
           if [[ -n "$pending" ]]; then
             echo "::error::A release PR is already open at $pending"
             exit 1
@@ -40,10 +40,21 @@ jobs:
             echo "::error::Tag $tag already exists"
             exit 1
           fi
-          branch="codex/release-$tag-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "Release $tag" -- chaos_voting/__init__.py
-          git push origin "HEAD:refs/heads/$branch"
+          branch="release/$tag"
+          remote=$(git ls-remote --refs origin "refs/heads/$branch")
+          if [[ -n "$remote" ]]; then
+            # Resume a failed PR creation only for the same base and version change.
+            git fetch --no-tags --depth=2 origin "refs/heads/$branch"
+            if [[ "$(git show -s --format=%P FETCH_HEAD)" != "$(git rev-parse HEAD)" ]] ||
+               ! git diff --quiet FETCH_HEAD --; then
+              echo "::error::Existing branch $branch differs from the expected release. Review it before retrying."
+              exit 1
+            fi
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Release $tag" -- chaos_voting/__init__.py
+            git push origin "HEAD:refs/heads/$branch"
+          fi
           gh pr create --base main --head "$branch" --title "Release $tag" \
             --body "Merge to build and publish CTRE Chaos Voting $tag for Windows x64."
