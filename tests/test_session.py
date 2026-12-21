@@ -277,6 +277,24 @@ def test_event_timestamps_and_deduplication_across_rounds():
     assert session.snapshot().round.counts == (0, 1, 0)
 
 
+def test_delayed_vote_cannot_overwrite_newer_choice(caplog):
+    session, _, _, now = setup_session()
+    session.tick()
+    first = datetime(2026, 11, 6, 10, tzinfo=UTC)
+    latest = first + timedelta(seconds=1)
+    now[0] = 2
+    assert session.vote_event("private", "2", "new", latest)
+    assert not session.vote_event("private", "1", "old", first)
+    assert session.vote_event("other", "1", "another", first)
+    assert session.snapshot().round.counts == (1, 1, 0)
+    assert session.vote_event("private", "3", "equal", latest)
+    now[0] = 10
+    with caplog.at_level(logging.INFO):
+        session.tick()
+    assert "out of order=1" in caplog.text
+    assert "private" not in caplog.text
+
+
 def test_event_requires_timezone_and_respects_monotonic_deadline():
     now = [0.0]
     opened = datetime(2026, 11, 6, 10, tzinfo=UTC)
@@ -353,7 +371,7 @@ def test_deduplication_capacity_cancels_round(monkeypatch):
     assert not game.submissions
 
 
-def test_late_event_does_not_exhaust_capacity(monkeypatch):
+def test_late_event_does_not_exhaust_capacity(monkeypatch, caplog):
     monkeypatch.setattr("chaos_voting.session._MAX_ROUND_MESSAGE_IDS", 1)
     now = [0.0]
     opened = datetime(2026, 11, 6, 10, tzinfo=UTC)
@@ -365,7 +383,9 @@ def test_late_event_does_not_exhaust_capacity(monkeypatch):
     assert session.vote_event("u", "1", "first", opened)
     now[0] = 10
     assert not session.vote_event("u", "2", "late", opened)
-    session.tick()
+    with caplog.at_level(logging.INFO):
+        session.tick()
+    assert "deadline passed=1" in caplog.text
     assert session.snapshot().state is SessionState.WAITING_COMMAND
     assert len(game.submissions) == 1
 

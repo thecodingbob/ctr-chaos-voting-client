@@ -63,7 +63,9 @@ badge, including messages from the streamer and moderators. Founders count as su
 
 > 1: moon gravity | 2: infinite turbo | 3: giant karts
 
-Send just `2` for infinite turbo. Each account’s last valid vote before the deadline counts.
+Send just `2` for infinite turbo. Each account gets one vote. The latest valid Twitch
+notification processed before the deadline counts. If votes seem missing,
+check **Application logs** for a summary of ignored choices at round end.
 
 Ties are settled randomly among the leaders. With no votes, all options have
 an equal chance. Chat shows the winning vote count and explains any draw.

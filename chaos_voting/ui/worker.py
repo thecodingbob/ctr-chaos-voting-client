@@ -13,7 +13,7 @@ from chaos_voting.simulation import PreviewGame, SimulatedChat, SimulatedReceive
 from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.twitch.chat import TwitchPlatform
-from chaos_voting.twitch.eventsub import TwitchEventSub
+from chaos_voting.twitch.eventsub import EventSubClock, TwitchEventSub
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +34,10 @@ class SessionWorker:
             account = client_id, credentials, credentials.user_id
             logger.info("Twitch voting audience: %s", audience.value)
             platform = TwitchPlatform(*account, audience=audience)
-            session = Session(GameFiles(directory), platform, duration)
-            receiver = TwitchEventSub(*account, audience=audience, on_connection=session.connection_changed,
+            clock = EventSubClock()
+            session = Session(GameFiles(directory), platform, duration, clock=clock)
+            receiver = TwitchEventSub(*account, audience=audience, event_clock=clock,
+                                      on_connection=session.connection_changed,
                                       on_message=session.vote_event)
             return SessionRunner(session, receiver, on_update=self._publish)
 

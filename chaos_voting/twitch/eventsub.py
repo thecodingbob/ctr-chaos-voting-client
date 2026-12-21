@@ -8,7 +8,7 @@ and a monotonic deadline. A delayed caller can trigger a keepalive failure.
 import json
 import logging
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.client import HTTPException
 from time import monotonic
 from urllib.error import HTTPError, URLError
@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
+from chaos_voting.clock import Clock
 from chaos_voting.platform import PlatformIssue, ReceiverError
 from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
@@ -38,6 +39,28 @@ class EventSubError(ReceiverError):
     """EventSub is unavailable or message collection is no longer reliable."""
 
 
+def _timestamp(value: object) -> datetime:
+    if isinstance(value, str):
+        try:
+            stamp = datetime.fromisoformat(value)
+            if stamp.utcoffset() is not None:
+                return stamp
+        except ValueError:
+            pass
+    raise EventSubError("Invalid EventSub notification timestamp")
+
+
+class EventSubClock(Clock):
+    """Estimate Twitch time from the connection welcome and elapsed time."""
+
+    def synchronize(self, timestamp: datetime) -> None:
+        self._welcome = timestamp
+        self._received = self.monotonic()
+
+    def utc_now(self) -> datetime:
+        return self._welcome + timedelta(seconds=self.monotonic() - self._received)
+
+
 class TwitchEventSub:
     """Receive chat events with a user token; reconnection is caller-driven.
 
@@ -52,6 +75,7 @@ class TwitchEventSub:
         audience: VoteAudience = VoteAudience.EVERYONE,
         connector: Callable = connect, opener: Callable = urlopen,
         clock: Callable[[], float] = monotonic,
+        event_clock: EventSubClock | None = None,
     ) -> None:
         if not all((client_id, access_token, user_id)):
             raise ValueError("Twitch client ID, user token and user ID are required")
@@ -64,6 +88,7 @@ class TwitchEventSub:
         self._connector = connector
         self._opener = opener
         self._clock = clock
+        self._event_clock = event_clock
         self._socket = None
         self._connected = False
         self._deadline = 0.0
@@ -79,6 +104,8 @@ class TwitchEventSub:
             message = self._decode(self._socket.recv(timeout=_WELCOME_TIMEOUT))
             if message["metadata"].get("message_type") != "session_welcome":
                 raise EventSubError("Expected an EventSub welcome message")
+            if self._event_clock is not None:
+                self._event_clock.synchronize(_timestamp(message["metadata"].get("message_timestamp")))
             session = message["payload"].get("session")
             if not isinstance(session, dict):
                 raise EventSubError("Invalid EventSub welcome message")
@@ -246,12 +273,7 @@ class TwitchEventSub:
                 or not user_id or not isinstance(text, str) or not isinstance(timestamp, str)
                 or event.get("broadcaster_user_id") != self._user_id):
             raise EventSubError("Invalid EventSub chat event")
-        try:
-            sent_at = datetime.fromisoformat(timestamp)
-            if sent_at.tzinfo is None or sent_at.utcoffset() is None:
-                raise ValueError("Missing timestamp timezone")
-        except ValueError:
-            raise EventSubError("Invalid EventSub notification timestamp") from None
+        sent_at = _timestamp(timestamp)
         if not self._audience.allows(event.get("badges")):
             return
         try:

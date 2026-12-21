@@ -92,10 +92,13 @@ class VotingRound:
         self._snapshot = None
         logger.info("Voting round opened for %s seconds", self._duration)
 
+    def is_choice(self, message: str) -> bool:
+        return message in self._choices
+
     def accepts_vote(self, user_id: str, message: str) -> bool:
         return (
             self._state is RoundState.OPEN and bool(user_id)
-            and message in self._choices and not self.expired
+            and self.is_choice(message) and not self.expired
         )
 
     def vote(self, user_id: str, message: str) -> bool:

@@ -14,7 +14,7 @@ from chaos_voting.session import Session, SessionState
 from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.twitch.auth import TwitchCredentials
-from chaos_voting.twitch.eventsub import EventSubError, TwitchEventSub
+from chaos_voting.twitch.eventsub import EventSubClock, EventSubError, TwitchEventSub
 from chaos_voting.voting import RoundState
 
 
@@ -22,7 +22,8 @@ def message(kind, payload=None, **metadata):
     return json.dumps({"metadata": {"message_type": kind, **metadata}, "payload": payload or {}})
 
 
-WELCOME = message("session_welcome", {"session": {"id": "session", "keepalive_timeout_seconds": 10}})
+WELCOME = message("session_welcome", {"session": {"id": "session", "keepalive_timeout_seconds": 10}},
+                  message_timestamp="2026-11-06T10:00:00Z")
 
 
 class Socket:
@@ -47,7 +48,7 @@ def notification(event_id="event", text="1", user="private-user", **fields):
 
 
 def setup(*messages, response=None, clock=lambda: 0, audience=VoteAudience.EVERYONE,
-          token="secret-token"):
+          token="secret-token", event_clock=None):
     socket = Socket(WELCOME, *messages)
     events, requests = [], []
 
@@ -56,7 +57,7 @@ def setup(*messages, response=None, clock=lambda: 0, audience=VoteAudience.EVERY
         return io.BytesIO(json.dumps(response or {"data": [{"status": "enabled"}]}).encode())
 
     receiver = TwitchEventSub("client", token, "123", on_connection=events.append,
-                              audience=audience,
+                              audience=audience, event_clock=event_clock,
                               on_message=lambda user, text, event_id, timestamp:
                               events.append((user, text, event_id, timestamp)),
                               connector=lambda *args, **kwargs: socket, opener=subscribe, clock=clock)
@@ -101,6 +102,22 @@ def test_badges_checked_for_each_message_from_same_user(audience, accepted):
         assert receiver.receive()
     assert events[0] is True
     assert [event[2] for event in events[1:]] == accepted
+    receiver.close()
+
+
+def test_round_clock_tracks_twitch_time_across_reconnect(monkeypatch):
+    clock = EventSubClock()
+    now = 15
+    monkeypatch.setattr(clock, "monotonic", lambda: now)
+    welcome = json.loads(WELCOME)
+    welcome["metadata"]["message_timestamp"] = "2026-11-06T10:01:00Z"
+    receiver, _, _, _ = setup(json.dumps(welcome), event_clock=clock)
+    receiver.open()
+    now += 3
+    assert clock.utc_now() == datetime(2026, 11, 6, 10, 0, 3, tzinfo=UTC)
+    receiver.close()
+    receiver.open()
+    assert clock.utc_now() == datetime(2026, 11, 6, 10, 1, tzinfo=UTC)
     receiver.close()
 
 
@@ -274,10 +291,11 @@ def test_connection_callback_failure_closes_socket():
     assert socket.closed
 
 
-def test_receiver_and_session_round_transition_and_disconnect(tmp_path):
+def test_receiver_and_session_round_transition_and_disconnect(tmp_path, monkeypatch):
     (tmp_path / "effects").write_text("one\ntwo\n", encoding="utf-8")
     now = [0.0]
-    opened = datetime(2026, 11, 6, 10, tzinfo=UTC)
+    fast_pc = datetime(2026, 11, 6, 10, 0, 5, tzinfo=UTC)
+    monkeypatch.setattr(Clock, "utc_now", lambda self: fast_pc)
 
     class Platform:
         def announce_options(self, options):
@@ -286,16 +304,14 @@ def test_receiver_and_session_round_transition_and_disconnect(tmp_path):
         def announce_result(self, winner):
             pass
 
-    class FakeClock(Clock):
-        def monotonic(self):
-            return now[0]
-
-        def utc_now(self):
-            return opened
-
-    session = Session(GameFiles(tmp_path), Platform(), 10, clock=FakeClock())
-    socket = Socket(WELCOME, notification(), notification(), notification(), message("revocation"))
-    receiver = TwitchEventSub("client", "token", "123", on_connection=session.connection_changed,
+    clock = EventSubClock()
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    session = Session(GameFiles(tmp_path), Platform(), 10, clock=clock)
+    replay = json.loads(notification())
+    replay["metadata"]["message_timestamp"] = "2026-11-06T10:00:10Z"
+    socket = Socket(WELCOME, notification(), notification(), json.dumps(replay), message("revocation"))
+    receiver = TwitchEventSub("client", "token", "123", event_clock=clock,
+                              on_connection=session.connection_changed,
                               on_message=session.vote_event, connector=lambda *a, **k: socket,
                               opener=lambda *a, **k: io.BytesIO(b'{"data":[{"status":"enabled"}]}'))
     session.start()

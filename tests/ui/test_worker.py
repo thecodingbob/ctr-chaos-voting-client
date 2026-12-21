@@ -4,7 +4,7 @@ from threading import Event
 from unittest.mock import Mock
 
 from chaos_voting.runner import SessionRunner
-from chaos_voting.session import Session, SessionState
+from chaos_voting.session import SessionState
 from chaos_voting.twitch.access import TwitchAccess
 from chaos_voting.twitch.audience import VoteAudience
 from chaos_voting.twitch.auth import TwitchCredentials
@@ -28,7 +28,8 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
     class Receiver:
         calls = 0
 
-        def __init__(self, *args, audience, on_connection, on_message):
+        def __init__(self, *args, audience, on_connection, on_message, event_clock):
+            assert event_clock is clock
             assert args[1] is CREDENTIALS
             assert audience is VoteAudience.SUBSCRIBERS
             self.open = lambda: on_connection(True)
@@ -52,7 +53,7 @@ def test_worker_round_to_pending_command(tmp_path, monkeypatch):
 
     platform = Mock(return_value=chat)
     monkeypatch.setattr("chaos_voting.ui.worker.TwitchPlatform", platform)
-    monkeypatch.setattr("chaos_voting.ui.worker.Session", partial(Session, clock=clock))
+    monkeypatch.setattr("chaos_voting.ui.worker.EventSubClock", lambda: clock)
     monkeypatch.setattr("chaos_voting.ui.worker.TwitchEventSub", Receiver)
     monkeypatch.setattr("chaos_voting.ui.worker.SessionRunner", partial(SessionRunner, tick_interval=0.001))
     worker.start(tmp_path, 20, "client", CREDENTIALS, audience=VoteAudience.SUBSCRIBERS)
