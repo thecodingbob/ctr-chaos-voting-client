@@ -5,6 +5,7 @@ of every loss of message collection, even if it reconnects between ticks.
 """
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -68,6 +69,8 @@ class Session:
         self._round_opened_at: datetime | None = None
         self._current_message_ids: set[str] = set()
         self._previous_message_ids: set[str] = set()
+        self._latest_vote_at: dict[str, datetime] = {}
+        self._ignored: Counter[str] = Counter()
 
     @property
     def state(self) -> SessionState:
@@ -136,20 +139,30 @@ class Session:
         if not message_id or timestamp.tzinfo is None or timestamp.utcoffset() is None:
             raise ValueError("A message ID and timezone-aware timestamp are required")
         timestamp = timestamp.astimezone(UTC)
-        if (self._state is not SessionState.VOTING or self._round_opened_at is None
-                or timestamp < self._round_opened_at
-                or message_id in self._current_message_ids
-                or message_id in self._previous_message_ids):
+        if self._state is not SessionState.VOTING or self._round_opened_at is None:
             return False
         assert self._round is not None
-        if len(self._current_message_ids) >= _MAX_ROUND_MESSAGE_IDS:
-            if self._round.accepts_vote(user_id, message):
-                self._round.cancel("Message deduplication capacity reached")
-                self._fail("Message deduplication capacity reached; voting cancelled")
+        if not user_id or not self._round.is_choice(message):
+            return False
+        if timestamp < self._round_opened_at:
+            self._ignored["before opening"] += 1
+            return False
+        if message_id in self._current_message_ids or message_id in self._previous_message_ids:
+            self._ignored["duplicate"] += 1
+            return False
+        if timestamp < self._latest_vote_at.get(user_id, self._round_opened_at):
+            self._ignored["out of order"] += 1
+            return False
+        if (len(self._current_message_ids) >= _MAX_ROUND_MESSAGE_IDS
+                and self._round.accepts_vote(user_id, message)):
+            self._round.cancel("Message deduplication capacity reached")
+            self._fail("Message deduplication capacity reached; voting cancelled")
             return False
         if not self._round.vote(user_id, message):
+            self._ignored["deadline passed"] += 1
             return False
         self._current_message_ids.add(message_id)
+        self._latest_vote_at[user_id] = timestamp
         return True
 
     def tick(self) -> None:
@@ -222,6 +235,8 @@ class Session:
             return
         self._round.open()
         self._round_opened_at = opened_at.astimezone(UTC)
+        self._latest_vote_at.clear()
+        self._ignored.clear()
         self._previous_message_ids, self._current_message_ids = self._current_message_ids, set()
         self._state = SessionState.VOTING
         self._message = "Voting is open"
@@ -229,6 +244,10 @@ class Session:
     def _close_round(self) -> None:
         assert self._round is not None
         result = self._round.close()
+        if self._ignored:
+            logger.info("Ignored vote notifications: %s", ", ".join(
+                f"{reason}={count}" for reason, count in self._ignored.items()
+            ))
         try:
             self._platform.announce_result(result)
         except PlatformError as error:
